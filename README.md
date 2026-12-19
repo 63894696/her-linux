@@ -30,6 +30,10 @@ python voice_orchestrator.py
 PYTHONPATH=. pytest tests/ -q
 ```
 
+## Acknowledgments
+
+This project is inspired by and builds on ideas from [os1-her](https://github.com/nickvasilescu/os1-her) by Nick Vasilescu. Thanks for the original work.
+
 ## License
 
 This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE).
