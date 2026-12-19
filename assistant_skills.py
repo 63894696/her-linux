@@ -46,6 +46,8 @@ def find_skills(goal: str, limit: int = 3) -> list[dict[str, Any]]:
     terms = _terms(goal)
     scored = []
     for skill in load_skills():
+        if not skill.get("passed"):
+            continue
         text = " ".join(str(skill.get(k, "")) for k in ("scenario", "steps", "pitfalls", "verify"))
         score = sum(1 for t in terms if t in text.lower())
         if score or not terms:
