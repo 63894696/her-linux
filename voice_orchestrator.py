@@ -10059,33 +10059,33 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
             say_local(speaker, reply, tts=True)
         return reply
     # 语音快捷：技能卡审核与去重，不走模型
-    _skill_shortcuts = (
-        ("批准技能卡", "approve"), ("批准候选技能", "approve"),
-        ("拒绝技能卡", "reject"), ("拒绝候选技能", "reject"),
-        ("技能卡去重", "dedupe"), ("合并技能卡", "dedupe"),
-    )
-    for prefix, action in _skill_shortcuts:
+    _skill_shortcut = None
+    for prefix in ("批准技能卡", "批准候选技能", "拒绝技能卡",
+                   "拒绝候选技能", "技能卡去重", "合并技能卡"):
         if txt.startswith(prefix):
-            rest = txt[len(prefix):].strip()
-            if action == "approve":
-                result = t_assistant_skill_approve(rest)
-            elif action == "reject":
-                result = t_assistant_skill_reject(rest)
-            else:
-                result = t_assistant_skill_dedupe()
-            messages.append({"role": "user", "content": user_text})
-            messages.append({"role": "assistant", "content": result})
-            reply = result
-            print(f"助手: {reply}", flush=True)
-            log_event("reply", brain=BRAIN_NAME["name"], text=reply,
-                      total_s=round(time.time() - t_start, 1))
-            if reply_cb:
-                reply_cb(reply)
-            if tts and speaker:
-                if status_cb:
-                    status_cb("speaking")
-                say_local(speaker, reply, tts=True)
-            return reply
+            _skill_shortcut = (prefix, txt[len(prefix):].strip())
+            break
+    if _skill_shortcut:
+        prefix, rest = _skill_shortcut
+        if prefix.startswith("批准"):
+            result = t_assistant_skill_approve(rest)
+        elif prefix.startswith("拒绝"):
+            result = t_assistant_skill_reject(rest)
+        else:
+            result = t_assistant_skill_dedupe()
+        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "assistant", "content": result})
+        reply = result
+        print(f"助手: {reply}", flush=True)
+        log_event("reply", brain=BRAIN_NAME["name"], text=reply,
+                  total_s=round(time.time() - t_start, 1))
+        if reply_cb:
+            reply_cb(reply)
+        if tts and speaker:
+            if status_cb:
+                status_cb("speaking")
+            say_local(speaker, reply, tts=True)
+        return reply
     has_tools = getattr(brain, "supports_tools", True)
     tools = [] if not has_tools else (
         TOOLS_OFFLINE if MODE["name"] == "offline" else TOOLS)
@@ -10229,13 +10229,12 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                 messages.append({"role": "tool",
                                 "tool_call_id": call.get("id", ""),
                                 "content": str(result)[:3000]})
-            if (round_had_tool_failure and not tool_repair_used
-                    and round_no < 6):
-                tool_repair_used = True
-                messages.append({"role": "user",
-                                "content": "工具调用失败，请检查参数并重新调用工具；不要编造结果。"})
-                continue
-            if round_had_tool_failure and tool_repair_used:
+            if round_had_tool_failure:
+                if not tool_repair_used and round_no < 6:
+                    tool_repair_used = True
+                    messages.append({"role": "user",
+                                    "content": "工具调用失败，请检查参数并重新调用工具；不要编造结果。"})
+                    continue
                 tools_disabled = True
             if not reply:
                 _fb_msgs = list(messages)
