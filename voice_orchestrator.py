@@ -5631,6 +5631,7 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
                 pass
 
     history: list[str] = []
+    globals()["_HER_LAST_TASK_HISTORY"] = history
     try:
         if os.path.exists(_HER_TASK_STOP_FILE):
             os.remove(_HER_TASK_STOP_FILE)
@@ -5645,6 +5646,14 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
         pass
     prefs_text = _her_memory_preferences_text()
     nudge_text = _her_memory_nudge(goal)
+    skill_text = ""
+    try:
+        from assistant_skills import skill_hint as _assistant_skill_hint
+        skill_text = _assistant_skill_hint(goal)
+    except Exception:  # noqa: BLE001
+        skill_text = ""
+    if skill_text:
+        history.append(skill_text)
     available_checks: list[str] = []
     guide_steps: list[str] = []
     last_guide_sig = None
@@ -5817,6 +5826,7 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
             + (f"{stale_hint}\n" if stale_hint else "") +
             (f"{prefs_text}\n" if prefs_text else "") +
             (f"{nudge_text}\n" if nudge_text else "") +
+            (f"{skill_text}\n" if skill_text else "") +
             "只输出一个 JSON 对象，不要解释，不要 markdown：\n"
             '{"observation":"当前屏幕观察与上一步校验",'
             '"plan":"下一步计划",'
@@ -6396,6 +6406,12 @@ def _her_memory_record_task(goal: str, status: str, steps: int = 0,
     if len(hist) > 50:
         del hist[:-50]
     _her_memory_save(data)
+    try:
+        from assistant_skills import record_task_skill
+        _hist = globals().get("_HER_LAST_TASK_HISTORY") or []
+        record_task_skill(goal, status, steps, note, _hist)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def t_her_computer_memory_set(key: str, value: str = "",
@@ -10446,6 +10462,26 @@ def _her_memory_nudge(text: str, limit: int = 3,
         lines.append(line)
         used += len(line)
     if not lines:
+        lines = []
+    # 主动召回相关历史对话（改进：search_conversation 主动化）
+    try:
+        turns = load_conversation_turns()
+        hits = []
+        for t in turns:
+            content = str(t.get("content", ""))
+            if content and any(term in content.lower() for term in terms):
+                hits.append(t)
+        hits = hits[-2:]
+        for t in hits:
+            role = "用户" if t.get("role") == "user" else "助手"
+            snippet = str(t.get("content", ""))[:120]
+            line = f"- 历史{role}：{snippet}"
+            if used + len(line) <= max_chars:
+                lines.append(line)
+                used += len(line)
+    except Exception:  # noqa: BLE001
+        pass
+    if not lines:
         return ""
     return ("\n\n相关记忆提示（回答时可参考）：\n"
             + "\n".join(lines))
@@ -11207,7 +11243,7 @@ UI_HTML = """<!doctype html>
 <style>
 :root{--ink:#3b2b25;--muted:#8c7568}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;font-family:"Segoe UI","Microsoft YaHei",sans-serif;
+body{margin:0;height:100vh;font-family:"Segoe UI","Microsoft YaHei",sans-serif;
  background:radial-gradient(120% 90% at 50% 0%,#fdf3ea 0%,#f0d8c8 45%,#e4bda8 100%);
  color:var(--ink);display:flex;flex-direction:column;align-items:center;overflow:hidden}
 header{padding:26px 0 0;text-align:center}
@@ -11227,7 +11263,7 @@ h1{font-size:18px;font-weight:600;letter-spacing:.32em;margin:0;opacity:.72}
 body.listening #orb{box-shadow:0 0 0 14px rgba(201,111,90,.16),0 18px 70px rgba(169,84,63,.5);animation-duration:1.1s}
 body.thinking #orb{background:radial-gradient(circle at 35% 30%,#ffe9c9,#d9a066 60%,#a9703f);animation-duration:1.8s}
 body.speaking #orb{background:radial-gradient(circle at 35% 30%,#d9eef5,#7fb6c9 60%,#4f8ba0);animation-duration:1.3s}
-#chat{width:min(560px,92vw);flex:1;overflow-y:auto;padding:8px 4px 12px;display:flex;
+#chat{width:min(560px,92vw);flex:1 1 0;min-height:0;overflow-y:auto;padding:8px 4px 12px;display:flex;
  flex-direction:column;gap:10px;scrollbar-width:thin}
 .msg{max-width:82%;padding:10px 14px;border-radius:16px;font-size:14px;line-height:1.55;
  white-space:pre-wrap;word-break:break-word}
