@@ -22,6 +22,7 @@ def find_git_bash() -> str:
 
 
 def bash_path(path: str) -> str:
+    """Convert a Windows executable path for Git Bash; leave POSIX paths unchanged."""
     if os.name != "nt" or not (len(path) >= 3 and path[1] == ":"):
         return path.replace("\\", "/")
     drive = path[0].lower()
@@ -52,6 +53,9 @@ class CommandRunner:
             if self.bash:
                 argv = [self.bash, "-c", command]
             else:
+                # Keep direct test commands usable on machines without Git Bash.
+                # This is not a cmd.exe fallback: executable + arguments are parsed
+                # by subprocess without a shell.
                 import shlex
                 argv = shlex.split(command, posix=False)
             proc = subprocess.run(argv, cwd=self.cwd, env=env, capture_output=True,
@@ -74,7 +78,7 @@ class CommandRunner:
             output = f"[environment error] executable not found: {exc}"
             rc = 127
             timed_out = False
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - returned to model as tool evidence
             output = f"[command error] {type(exc).__name__}: {exc}"
             rc = None
             timed_out = False

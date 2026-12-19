@@ -201,7 +201,7 @@ class Workspace:
                 status = "added"
             elif after is None:
                 status = "deleted"
-            result.append({"path": rel, "path": rel, "status": status}) if False else {"path": rel, "status": status}
+            result.append({"path": rel, "status": status})
         return result
 
     def diff(self, max_chars: int = 120_000) -> tuple[str, bool]:

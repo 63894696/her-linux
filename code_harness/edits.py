@@ -50,6 +50,7 @@ def _function_candidates(tree: ast.AST, lines: list[str]) -> list[str]:
 
 def replace_function(workspace: Workspace, path: str, func: str,
                      body: str) -> EditResult:
+    """Replace only a Python function body, preserving its def line and indentation."""
     rel, text = workspace.read_text(path)
     if not func or not body.strip():
         return EditResult(False, "func and non-empty body are required; call with no body "

@@ -10,6 +10,7 @@ if AGENT_ROOT not in sys.path:
 
 
 def task_gate(workdir: str, task_id: str) -> dict[str, Any]:
+    """Reuse tasks.py checks without changing the MCP server's global ROOT."""
     try:
         from tasks import TASKS  # noqa: PLC0415
     except Exception:  # noqa: BLE001

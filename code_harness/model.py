@@ -43,7 +43,7 @@ class ModelClient:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]
             raise ModelError(f"HTTP {exc.code}: {detail}") from exc
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - normalized for job evidence
             raise ModelError(f"{type(exc).__name__}: {exc}") from exc
         try:
             message = data["choices"][0]["message"]

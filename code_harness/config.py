@@ -13,6 +13,12 @@ DEFAULT_PROTECTED = ["test_*.py", "*_test.py", "tests/**"]
 
 
 def normalize_test_command(command: str) -> str:
+    """Quote a leading Windows Python path containing spaces for Git Bash.
+
+    Cloud planners often send C:/Program Files/Python312/python.exe without
+    shell quotes. Only the leading interpreter token is normalized; arbitrary
+    shell operators and arguments remain untouched.
+    """
     text = command.strip()
     if os.name != "nt" or not text or text.startswith(('"', "'")):
         return text
@@ -23,6 +29,7 @@ def normalize_test_command(command: str) -> str:
         return text
     end = index + len(next(m for m in markers if lower.startswith(m, index)))
     prefix = text[:end]
+    # A drive path with spaces before the executable: quote the full token.
     if " " in prefix and (":/" in prefix or ":\\" in prefix):
         return '"' + prefix.replace("\\", "/") + '"' + text[end:]
     return text

@@ -56,6 +56,7 @@ def skill_hint(prompt: str, limit: int = 3) -> str:
 
 
 def ingest_resource(title: str, content: str) -> None:
+    """Store an external resource as a reusable skill (Resource2Skill-lite)."""
     entry = {
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
         "prompt": title[:500],
