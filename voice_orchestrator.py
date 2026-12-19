@@ -1830,6 +1830,7 @@ def t_remember(category: str, summary: str, detail: str = "") -> str:
         item = add_memory(category, summary, detail, source="voice")
     except Exception as exc:  # noqa: BLE001
         return f"没记住：{exc}"
+    update_assistant_profile(summary, detail)
     verb = "已更新记忆" if item.get("updated") else "已记住"
     return f"{verb}（{item['category']}）：{item['summary']}"
 
@@ -6417,6 +6418,37 @@ def _her_memory_record_task(goal: str, status: str, steps: int = 0,
         pass
 
 
+def load_assistant_profile() -> str:
+    try:
+        with open(ASSISTANT_PROFILE_FILE, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def update_assistant_profile(summary: str, detail: str = "") -> None:
+    summary = str(summary or "").strip()
+    if not summary:
+        return
+    line = f"- {summary}"
+    if detail:
+        line += f"（{str(detail).strip()[:160]}）"
+    try:
+        os.makedirs(os.path.dirname(ASSISTANT_PROFILE_FILE), exist_ok=True)
+        existing = ""
+        if os.path.exists(ASSISTANT_PROFILE_FILE):
+            with open(ASSISTANT_PROFILE_FILE, "r", encoding="utf-8") as fh:
+                existing = fh.read()
+        if line in existing:
+            return
+        with open(ASSISTANT_PROFILE_FILE, "a", encoding="utf-8") as fh:
+            if not existing.strip():
+                fh.write("# 用户画像\n\n")
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
 def t_her_computer_memory_set(key: str, value: str = "",
                              scope: str = "preference") -> str:
     key = str(key or "").strip()
@@ -10201,6 +10233,8 @@ MAIL_SEND_WORDS = ["发送", "发吧", "发出去", "确认发送", "可以发",
 MAIL_CANCEL_WORDS = ["取消", "别发", "不发", "算了", "cancel"]
 _HEALTH_CACHE = {"ts": 0.0, "ok": False}
 DATA_DIR = os.path.join(RUN_DIR, "ui")
+ASSISTANT_PROFILE_FILE = os.path.join(os.path.expanduser("~/.local/share/assistant"),
+                                      "profile.md")
 if not os.access(DATA_DIR, os.W_OK):
     DATA_DIR = os.path.join(RUN_DIR, "ui_user")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -10556,6 +10590,12 @@ def _her_memory_nudge(text: str, limit: int = 3,
                 used += len(line)
     except Exception:  # noqa: BLE001
         pass
+    profile = load_assistant_profile()
+    if profile:
+        snippet = profile[:200].replace("\n", "；")
+        line = f"- 用户画像：{snippet}"
+        if used + len(line) <= max_chars:
+            lines.append(line)
     if not lines:
         return ""
     return ("\n\n相关记忆提示（回答时可参考）：\n"
