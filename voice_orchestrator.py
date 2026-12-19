@@ -10058,6 +10058,34 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                 status_cb("speaking")
             say_local(speaker, reply, tts=True)
         return reply
+    # 语音快捷：技能卡审核与去重，不走模型
+    _skill_shortcuts = (
+        ("批准技能卡", "approve"), ("批准候选技能", "approve"),
+        ("拒绝技能卡", "reject"), ("拒绝候选技能", "reject"),
+        ("技能卡去重", "dedupe"), ("合并技能卡", "dedupe"),
+    )
+    for prefix, action in _skill_shortcuts:
+        if txt.startswith(prefix):
+            rest = txt[len(prefix):].strip()
+            if action == "approve":
+                result = t_assistant_skill_approve(rest)
+            elif action == "reject":
+                result = t_assistant_skill_reject(rest)
+            else:
+                result = t_assistant_skill_dedupe()
+            messages.append({"role": "user", "content": user_text})
+            messages.append({"role": "assistant", "content": result})
+            reply = result
+            print(f"助手: {reply}", flush=True)
+            log_event("reply", brain=BRAIN_NAME["name"], text=reply,
+                      total_s=round(time.time() - t_start, 1))
+            if reply_cb:
+                reply_cb(reply)
+            if tts and speaker:
+                if status_cb:
+                    status_cb("speaking")
+                say_local(speaker, reply, tts=True)
+            return reply
     has_tools = getattr(brain, "supports_tools", True)
     tools = [] if not has_tools else (
         TOOLS_OFFLINE if MODE["name"] == "offline" else TOOLS)
@@ -10092,6 +10120,7 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
         tts_worker = SentenceSpeaker(speaker, on_start=on_tts_start)
     try:
         self_repair_used = False
+        tool_repair_used = False
         for round_no in range(1, 7):
             t_llm = time.time()
             streamed = {"text": "", "emitted": False}
@@ -10164,6 +10193,7 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
             messages.append({"role": "assistant",
                              "content": msg.get("content") or "",
                              "tool_calls": calls})
+            round_had_tool_failure = False
             for call in calls:
                 fn = call.get("function", {})
                 name = fn.get("name", "")
@@ -10192,22 +10222,30 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                           ms=round((time.time() - _t0) * 1000),
                           ok=not str(result).startswith(("工具 ", "未知工具", "离线模式")))
                 print(f"  [工具] {name}({json.dumps(args, ensure_ascii=False)[:120]})")
+                if str(result).startswith(("工具 ", "未知工具")):
+                    round_had_tool_failure = True
                 messages.append({"role": "tool",
                                 "tool_call_id": call.get("id", ""),
                                 "content": str(result)[:3000]})
-        if not reply:
-            _fb_msgs = list(messages)
-            _fb_msgs.append({"role": "user",
-                            "content": "请根据以上工具结果，用中文直接回答用户。"})
-            msg = brain.chat(_fb_msgs, [])
-            reply = _strip_dsml_markup(
-                (msg.get("content") or "（我没有得到结果）").strip()) or "（我没有得到结果）"
-            messages.append({"role": "assistant", "content": reply})
-            if stream_cb:
-                stream_cb(reply)
-            if tts_worker is not None and not reply_fed[0]:
-                tts_worker.feed(reply)
-                reply_fed[0] = True
+            if (round_had_tool_failure and not tool_repair_used
+                    and round_no < 6):
+                tool_repair_used = True
+                messages.append({"role": "user",
+                                "content": "工具调用失败，请检查参数并重新调用工具；不要编造结果。"})
+                continue
+            if not reply:
+                _fb_msgs = list(messages)
+                _fb_msgs.append({"role": "user",
+                                "content": "请根据以上工具结果，用中文直接回答用户。"})
+                msg = brain.chat(_fb_msgs, [])
+                reply = _strip_dsml_markup(
+                    (msg.get("content") or "（我没有得到结果）").strip()) or "（我没有得到结果）"
+                messages.append({"role": "assistant", "content": reply})
+                if stream_cb:
+                    stream_cb(reply)
+                if tts_worker is not None and not reply_fed[0]:
+                    tts_worker.feed(reply)
+                    reply_fed[0] = True
         print(f"助手: {reply}", flush=True)
         log_event("reply", brain=BRAIN_NAME["name"], text=reply,
                   total_s=round(time.time() - t_start, 1))
