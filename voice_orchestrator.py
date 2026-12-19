@@ -9709,8 +9709,10 @@ def _has_pseudo_tool_marker(text: str) -> bool:
     if any(m in t for m in ("call_tool", "DSML", "<calls>", "<invoke")):
         return True
     # Some models emit a bare write_file argument object instead of a call.
-    return ('"path"' in t and '"content"' in t
-            and '{' in t)
+    # Require JSON-like key syntax so ordinary prose keeps streaming.
+    import re as _re
+    return (_re.search(r'\{\s*"path"\s*:', t) is not None
+            and _re.search(r'"content"\s*:', t) is not None)
 
 
 def _strip_dsml_markup(text: str) -> str:
@@ -9806,15 +9808,21 @@ def _extract_raw_json_tool_calls(text: str):
                     args = json.loads(args)
                 except (ValueError, json.JSONDecodeError):
                     args = {}
-            if tool_name and isinstance(args, dict):
+            if tool_name in TOOL_RUNNERS and isinstance(args, dict):
                 payload = {"name": tool_name, "args": args}
         elif "path" in obj and "content" in obj:
-            args = {"path": obj.get("path"), "content": obj.get("content")}
-            if "append" in obj:
-                args["append"] = bool(obj.get("append"))
-            if "confirm" in obj:
-                args["confirm"] = obj.get("confirm")
-            payload = {"name": "write_file", "args": args}
+            if not (isinstance(obj.get("path"), str)
+                    and isinstance(obj.get("content"), str)):
+                payload = None
+            elif set(obj.keys()) - {"path", "content", "append", "confirm"}:
+                payload = None
+            else:
+                args = {"path": obj.get("path"), "content": obj.get("content")}
+                if "append" in obj:
+                    args["append"] = bool(obj.get("append"))
+                if "confirm" in obj:
+                    args["confirm"] = obj.get("confirm")
+                payload = {"name": "write_file", "args": args}
         if payload is not None:
             out.append({
                 "id": f"rawjson_{len(out)}",
