@@ -1150,7 +1150,8 @@ SYSTEM_HYBRID = """你是一个本地语音助手：推理在本机模型完成�
 web_search / open_url（网页搜索/打开网址）、read_image / read_video / image_generate（读图/读视频/生图）、
 her_computer_*（远端虚拟桌面）。
 本机工具：search_files / read_file / write_file / run_command / remember / recall_memory /
-inbox_add / show_canvas / computer_*（点击与输入只生成待确认动作）。
+inbox_add / show_canvas / computer_*（点击与输入只生成待确认动作）/
+assistant_skill_approve / assistant_skill_reject / assistant_skill_dedupe（技能卡审核与去重）。
 对话内容和记忆不会发给云端大模型，但工具参数与返回结果会经过对应服务。
 用户说「离线模式」可断网使用，说「在线模式」换回云端大脑。"""
 
