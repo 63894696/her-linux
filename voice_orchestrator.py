@@ -1151,7 +1151,8 @@ web_search / open_url（网页搜索/打开网址）、read_image / read_video /
 her_computer_*（远端虚拟桌面）。
 本机工具：search_files / read_file / write_file / run_command / remember / recall_memory /
 inbox_add / show_canvas / computer_*（点击与输入只生成待确认动作）/
-assistant_skill_approve / assistant_skill_reject / assistant_skill_dedupe（技能卡审核与去重）。
+assistant_skill_approve / assistant_skill_reject / assistant_skill_dedupe（技能卡审核与去重）/
+assistant_profile_update（用户画像更新）。
 对话内容和记忆不会发给云端大模型，但工具参数与返回结果会经过对应服务。
 用户说「离线模式」可断网使用，说「在线模式」换回云端大脑。"""
 
@@ -6489,6 +6490,18 @@ def update_assistant_profile(summary: str, detail: str = "") -> None:
         pass
 
 
+def t_assistant_profile_update(summary: str, detail: str = "") -> str:
+    """更新用户画像，供语音直接调用。"""
+    summary = str(summary or "").strip()
+    if not summary:
+        return "需要 summary"
+    try:
+        update_assistant_profile(summary, str(detail or "").strip())
+    except Exception as exc:  # noqa: BLE001
+        return f"画像更新失败：{type(exc).__name__}: {str(exc)[:120]}"
+    return f"已更新用户画像：{summary}"
+
+
 def compact_assistant_profile(max_lines: int = 60) -> None:
     """Deduplicate and crop the assistant profile file."""
     try:
@@ -8619,6 +8632,7 @@ TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_
                 "assistant_skill_approve": t_assistant_skill_approve,
                 "assistant_skill_reject": t_assistant_skill_reject,
                 "assistant_skill_dedupe": t_assistant_skill_dedupe,
+                "assistant_profile_update": t_assistant_profile_update,
                 "run_command": t_run_command, "run_tests": t_run_tests, "vps_exec": t_vps_exec,
                 "remember": t_remember, "recall_memory": t_recall_memory,
                 "search_conversation": t_search_conversation,

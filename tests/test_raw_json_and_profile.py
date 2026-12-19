@@ -54,3 +54,10 @@ def test_user_profile_roundtrip(tmp_path, monkeypatch):
     # duplicate should not append again
     vo.update_assistant_profile("喜欢简洁回答", "测试")
     assert vo.load_assistant_profile().count("喜欢简洁回答") == 1
+
+def test_assistant_profile_update_tool(tmp_path, monkeypatch):
+    profile_file = tmp_path / "profile.md"
+    monkeypatch.setattr(vo, "ASSISTANT_PROFILE_FILE", str(profile_file))
+    out = vo.t_assistant_profile_update("喜欢简洁回答", "测试")
+    assert "已更新用户画像" in out
+    assert "喜欢简洁回答" in vo.load_assistant_profile()

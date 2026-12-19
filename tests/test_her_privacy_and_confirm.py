@@ -37,3 +37,20 @@ def test_confirm_expired_cancels_pending(monkeypatch, tmp_path):
 
     assert "已过期" in out
     assert vo._her_memory_load().get("pending_confirm") is None
+
+
+def test_task_command_risk_flags_sensitive_command(monkeypatch, tmp_path):
+    monkeypatch.setattr(vo, "_HER_MEMORY_DIR", str(tmp_path))
+    monkeypatch.setattr(vo, "_HER_MEMORY_PATH", str(tmp_path / "memory.json"))
+    assert vo._her_task_command_risk("rm -rf /tmp/x") != ""
+
+
+def test_save_pending_confirm_roundtrip(monkeypatch, tmp_path):
+    monkeypatch.setattr(vo, "_HER_MEMORY_DIR", str(tmp_path))
+    monkeypatch.setattr(vo, "_HER_MEMORY_PATH", str(tmp_path / "memory.json"))
+    vo._her_save_pending_confirm("g", {"mode": "command"}, "敏感命令 rm", 3)
+    data = vo._her_memory_load()
+    pc = data.get("pending_confirm")
+    assert pc is not None
+    assert pc.get("reason") == "敏感命令 rm"
+    assert pc.get("remaining") == 3
