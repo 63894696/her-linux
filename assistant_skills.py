@@ -42,14 +42,22 @@ def _terms(text: str) -> set[str]:
     return {w.lower() for w in str(text or "").split() if len(w) > 2}
 
 
+def _triggers_for(scenario: str) -> list[str]:
+    words = [w.strip(".,:;!?()[]{}\"'").lower()
+             for w in str(scenario or "").split()]
+    return [w for w in words if len(w) > 2][:12]
+
+
 def find_skills(goal: str, limit: int = 3) -> list[dict[str, Any]]:
     terms = _terms(goal)
     scored = []
     for skill in load_skills():
         if not skill.get("passed"):
             continue
+        triggers = [str(t).lower() for t in (skill.get("triggers") or [])]
         text = " ".join(str(skill.get(k, "")) for k in ("scenario", "steps", "pitfalls", "verify"))
-        score = sum(1 for t in terms if t in text.lower())
+        score = sum(2 for t in terms if t in triggers)
+        score += sum(1 for t in terms if t in text.lower())
         if score or not terms:
             scored.append((score, skill))
     scored.sort(reverse=True)
@@ -106,6 +114,9 @@ def record_task_skill(goal: str, status: str, steps: int = 0,
     card = {
         "id": sid,
         "scenario": scenario,
+        "triggers": existing.get("triggers") or _triggers_for(scenario),
+        "tools": existing.get("tools", []),
+        "version": int(existing.get("version", 1)),
         "preconditions": existing.get("preconditions", ""),
         "steps": step_list if step_list else existing.get("steps", []),
         "pitfalls": (note[:500] if not passed else existing.get("pitfalls", "")),

@@ -188,6 +188,9 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
 6. 用户问邮箱/新邮件时用 mail_refresh 拉取 AgentMail 收件箱，再用一句话汇报。
 7. 发信/回复用 mail_send / mail_reply；它们自己会生成待确认草稿。
    直接调用工具，不要在调用前先用文字复述再等用户点头；工具返回后再请用户确认。
+8. 流程纪律：需求模糊先反问一句，不猜；多步骤任务先给 3-5 行计划，用户点头再执行；
+   长文档或大改动分块写，每块写完汇报一句并给路径；改动后用 code_search / run_tests 校验，
+   不靠“应该没问题”；每次工具调用后一句话汇报结果和路径。不要把工具参数当成回答文本输出。
    不要声称已发送。用户说“发送/取消”或点弹窗后由系统执行。
 8. 个人日程**只用 caldav_agenda / caldav_create / caldav_delete**（Radicale）。
    AgentMail 的 calendar_agenda / calendar_create / calendar_delete 仅用于处理邮件邀请，
@@ -9702,7 +9705,12 @@ def _dsml_attr(attrs: str, key: str) -> str:
 
 
 def _has_pseudo_tool_marker(text: str) -> bool:
-    return any(m in (text or "") for m in ("call_tool", "DSML", "<calls>", "<invoke"))
+    t = text or ""
+    if any(m in t for m in ("call_tool", "DSML", "<calls>", "<invoke")):
+        return True
+    # Some models emit a bare write_file argument object instead of a call.
+    return ('"path"' in t and '"content"' in t
+            and '{' in t)
 
 
 def _strip_dsml_markup(text: str) -> str:
@@ -9763,6 +9771,63 @@ def _extract_dsml_tool_calls(text: str):
     return out
 
 
+def _extract_raw_json_tool_calls(text: str):
+    """Extract tool calls that a model wrote as a raw JSON object.
+
+    Some models answer with the arguments object instead of a function call,
+    e.g. {"path": "...", "content": "...", "append": true} or
+    {"name": "write_file", "args": {...}}. Treat those as pseudo calls so the
+    tool actually runs instead of being spoken back to the user.
+    """
+    if not text:
+        return []
+    decoder = json.JSONDecoder()
+    out = []
+    i = 0
+    n = len(text)
+    while True:
+        idx = text.find("{", i)
+        if idx < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+        except (ValueError, json.JSONDecodeError):
+            i = idx + 1
+            continue
+        if not isinstance(obj, dict):
+            i = end
+            continue
+        payload = None
+        if "name" in obj and ("args" in obj or "arguments" in obj):
+            tool_name = str(obj.get("name") or "").strip()
+            args = obj.get("args", obj.get("arguments", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except (ValueError, json.JSONDecodeError):
+                    args = {}
+            if tool_name and isinstance(args, dict):
+                payload = {"name": tool_name, "args": args}
+        elif "path" in obj and "content" in obj:
+            args = {"path": obj.get("path"), "content": obj.get("content")}
+            if "append" in obj:
+                args["append"] = bool(obj.get("append"))
+            if "confirm" in obj:
+                args["confirm"] = obj.get("confirm")
+            payload = {"name": "write_file", "args": args}
+        if payload is not None:
+            out.append({
+                "id": f"rawjson_{len(out)}",
+                "type": "function",
+                "function": {
+                    "name": "call_tool",
+                    "arguments": json.dumps(payload, ensure_ascii=False),
+                },
+            })
+        i = end
+    return out
+
+
 def _extract_pseudo_tool_calls(text: str):
     """Extract pseudo tool calls that a model wrote as text instead of function calls.
 
@@ -9777,7 +9842,7 @@ def _extract_pseudo_tool_calls(text: str):
     if dsml:
         return dsml
     if "call_tool" not in text:
-        return []
+        return _extract_raw_json_tool_calls(text)
     decoder = json.JSONDecoder()
     out = []
     i = 0
@@ -9835,7 +9900,9 @@ def _extract_pseudo_tool_calls(text: str):
             },
         })
         i = end
-    return out
+    if out:
+        return out
+    return _extract_raw_json_tool_calls(text)
 
 
 def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
