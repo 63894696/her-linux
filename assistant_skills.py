@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -147,6 +148,7 @@ def _read_cards(directory: Path) -> list[dict[str, Any]]:
             try:
                 meta = _parse_frontmatter(p.read_text(encoding="utf-8"))
                 if isinstance(meta, dict) and meta.get("id"):
+                    meta.setdefault("path", str(p))
                     out.append(meta)
             except OSError:
                 continue
@@ -182,6 +184,121 @@ def rebuild_index() -> None:
                              encoding="utf-8")
     except OSError:
         pass
+
+
+def _normalize_name(name: str) -> str:
+    s = str(name or "").strip().lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s)
+    return s.strip("-")
+
+
+def _jaccard(a: list, b: list) -> float:
+    sa, sb = set(a or []), set(b or [])
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def _write_skill(path, meta: dict, body: str) -> None:
+    lines = ["---"]
+    for key in ("id", "name", "triggers", "tools", "version", "usage", "last_result", "passed"):
+        if key in meta:
+            val = meta[key]
+            if isinstance(val, list):
+                lines.append(f"{key}: [{', '.join(str(x) for x in val)}]")
+            elif isinstance(val, bool):
+                lines.append(f"{key}: {'true' if val else 'false'}")
+            else:
+                lines.append(f"{key}: {val}")
+    lines.append("---")
+    lines.append("")
+    lines.append(body.strip())
+    lines.append("")
+    Path(path).write_text("\n".join(lines), encoding="utf-8")
+
+
+def merge_skills(skill_ids: list[str]) -> str | None:
+    skills = {s["id"]: s for s in load_skills()}
+    picked = [skills[i] for i in skill_ids if i in skills]
+    if len(picked) < 2:
+        return None
+    bodies = []
+    for s in picked:
+        try:
+            text = Path(s["path"]).read_text(encoding="utf-8")
+            parts = text.split("---", 2)
+            body = parts[2] if len(parts) >= 3 else text
+            bodies.append(body.strip())
+        except OSError:
+            bodies.append("")
+    triggers = []
+    for s in picked:
+        for t in s.get("triggers", []):
+            if t not in triggers:
+                triggers.append(t)
+    tools = []
+    for s in picked:
+        for t in s.get("tools", []):
+            if t not in tools:
+                tools.append(t)
+    new_id = picked[0]["id"]
+    new_meta = {
+        "id": new_id,
+        "name": picked[0].get("name") or new_id,
+        "triggers": triggers,
+        "tools": tools,
+        "version": max((int(s.get("version", 1) or 1) for s in picked), default=1),
+        "usage": sum(int(s.get("usage", 0) or 0) for s in picked),
+        "last_result": picked[-1].get("last_result", ""),
+        "passed": any(bool(s.get("passed")) for s in picked),
+    }
+    body = "\n\n".join(b for b in bodies if b)
+    target = SKILLS_DIR / f"{new_id}.md"
+    _write_skill(target, new_meta, body)
+    target_path = SKILLS_DIR / f"{new_id}.md"
+    for s in picked[1:]:
+        try:
+            p = Path(s["path"])
+            if p != target_path:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+    rebuild_index()
+    return new_id
+
+
+def dedupe_skills() -> list[str]:
+    skills = load_skills()
+    merged_ids: list[str] = []
+    groups: dict[str, list[str]] = {}
+    for s in skills:
+        key = _normalize_name(s.get("name") or s["id"])
+        groups.setdefault(key, []).append(s["id"])
+    for key, ids in groups.items():
+        if len(ids) > 1:
+            new_id = merge_skills(ids)
+            if new_id:
+                merged_ids.append(new_id)
+    skills = load_skills()
+    i = 0
+    while i < len(skills):
+        j = i + 1
+        while j < len(skills):
+            a, b = skills[i], skills[j]
+            if (_jaccard(a.get("triggers", []), b.get("triggers", [])) >= 0.6
+                    and set(a.get("tools", [])) & set(b.get("tools", []))):
+                new_id = merge_skills([a["id"], b["id"]])
+                if new_id:
+                    merged_ids.append(new_id)
+                    skills = load_skills()
+                    i = 0
+                    break
+            j += 1
+        else:
+            i += 1
+            continue
+        break
+    return merged_ids
 
 
 def load_index() -> dict[str, list[str]]:

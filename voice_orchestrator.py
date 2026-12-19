@@ -6445,6 +6445,17 @@ def t_assistant_skill_reject(candidate_id: str = "") -> str:
         cid = str(cands[0].get("id") or "")
     return ("已拒绝候选技能卡 " + cid) if reject_skill(cid) else ("未找到候选技能卡 " + cid)
 
+
+def t_assistant_skill_dedupe() -> str:
+    try:
+        from assistant_skills import dedupe_skills
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL 导入技能模块失败：{exc}"
+    merged = dedupe_skills()
+    if not merged:
+        return "没有发现可合并的重复技能卡"
+    return "已合并技能卡：" + "，".join(merged)
+
 def load_assistant_profile() -> str:
     try:
         with open(ASSISTANT_PROFILE_FILE, "r", encoding="utf-8") as fh:
@@ -8606,6 +8617,7 @@ TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_
                 "write_file": t_write_file,
                 "assistant_skill_approve": t_assistant_skill_approve,
                 "assistant_skill_reject": t_assistant_skill_reject,
+                "assistant_skill_dedupe": t_assistant_skill_dedupe,
                 "run_command": t_run_command, "run_tests": t_run_tests, "vps_exec": t_vps_exec,
                 "remember": t_remember, "recall_memory": t_recall_memory,
                 "search_conversation": t_search_conversation,
@@ -10720,10 +10732,14 @@ def append_conversation_turn(user_text: str, assistant_reply: str) -> None:
     turns = load_conversation_turns()
     now = time.time()
     if user_text:
-        turns.append({"role": "user", "content": user_text[:2000], "ts": now})
+        if not (turns and turns[-1].get("role") == "user"
+                and turns[-1].get("content") == user_text[:2000]):
+            turns.append({"role": "user", "content": user_text[:2000], "ts": now})
     if assistant_reply:
-        turns.append({"role": "assistant", "content": assistant_reply[:2000],
-                      "ts": now})
+        if not (turns and turns[-1].get("role") == "assistant"
+                and turns[-1].get("content") == assistant_reply[:2000]):
+            turns.append({"role": "assistant", "content": assistant_reply[:2000],
+                          "ts": now})
     save_conversation_turns(turns)
 
 
@@ -10789,7 +10805,7 @@ def compress_conversation(messages: list, brain, keep_recent: int = 12) -> None:
                     "content": "你是对话摘要助手。请用中文输出简洁摘要。"},
                    {"role": "user",
                     "content": ("请把以下对话压缩成简洁摘要，保留项目名、文件路径、"
-                                "决定、承诺、未完成事项和关键事实；不要编造。只输出摘要。\n\n"
+                                "决定、承诺、未完成事项、用户偏好和关键事实；不要编造。只输出摘要。\n\n"
                                 + transcript[-12000:])}]
             msg = brain.chat(tmp, [])
             new_summary = str(msg.get("content") or "").strip()
@@ -10798,7 +10814,9 @@ def compress_conversation(messages: list, brain, keep_recent: int = 12) -> None:
         if not new_summary:
             new_summary = transcript[:800]
         old = load_conversation_summary().strip()
-        if old:
+        if new_summary and new_summary in old:
+            new_summary = ""
+        if old and new_summary:
             combined = old + "\n" + new_summary
             if len(combined) > 3000:
                 try:
@@ -10812,7 +10830,7 @@ def compress_conversation(messages: list, brain, keep_recent: int = 12) -> None:
                 except Exception:  # noqa: BLE001
                     combined = combined[-3000:]
             save_conversation_summary(combined)
-        else:
+        elif new_summary:
             save_conversation_summary(new_summary)
     del messages[1:cut]
 
