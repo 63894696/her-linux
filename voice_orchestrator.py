@@ -10182,8 +10182,9 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                                     "content": "检测到工具调用文本但未实际执行，请用函数调用形式重新调用工具，不要只输出 JSON 文本。"})
                     continue
                 else:
-                    reply = _strip_dsml_markup(
+                    reply = (_strip_dsml_markup(
                         (msg.get("content") or streamed["text"] or "").strip())
+                            or "（我没有得到结果）")
                     if not streamed["emitted"]:
                         if stream_cb and reply:
                             stream_cb(reply)
@@ -10239,16 +10240,23 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
             if not reply:
                 _fb_msgs = list(messages)
                 _fb_msgs.append({"role": "user",
-                                "content": "请根据以上工具结果，用中文直接回答用户。"})
+                                "content": "请根据以上工具结果，用中文直接回答用户。不要调用工具，不要输出 DSML 或 JSON。"})
                 msg = brain.chat(_fb_msgs, [])
-                reply = _strip_dsml_markup(
-                    (msg.get("content") or "（我没有得到结果）").strip()) or "（我没有得到结果）"
+                _fb_text = (msg.get("content") or "").strip()
+                if _has_pseudo_tool_marker(_fb_text) or "DSML" in _fb_text or "DSML" in _fb_text.upper():
+                    _fb_msgs.append({"role": "assistant", "content": _fb_text})
+                    _fb_msgs.append({"role": "user",
+                                    "content": "不要调用工具。请直接用中文总结以上工具结果。"})
+                    msg = brain.chat(_fb_msgs, [])
+                    _fb_text = (msg.get("content") or "").strip()
+                reply = (_strip_dsml_markup(_fb_text) or "（我没有得到结果）")
                 messages.append({"role": "assistant", "content": reply})
                 if stream_cb:
                     stream_cb(reply)
                 if tts_worker is not None and not reply_fed[0]:
                     tts_worker.feed(reply)
                     reply_fed[0] = True
+                break
         print(f"助手: {reply}", flush=True)
         log_event("reply", brain=BRAIN_NAME["name"], text=reply,
                   total_s=round(time.time() - t_start, 1))
