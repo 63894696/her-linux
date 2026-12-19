@@ -6472,9 +6472,41 @@ def update_assistant_profile(summary: str, detail: str = "") -> None:
             if not existing.strip():
                 fh.write("# 用户画像\n\n")
             fh.write(line + "\n")
+        compact_assistant_profile()
     except OSError:
         pass
 
+
+def compact_assistant_profile(max_lines: int = 60) -> None:
+    """Deduplicate and crop the assistant profile file."""
+    try:
+        if not os.path.exists(ASSISTANT_PROFILE_FILE):
+            return
+        with open(ASSISTANT_PROFILE_FILE, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        seen = set()
+        kept = []
+        for ln in lines:
+            s = ln.strip()
+            if s.startswith("#"):
+                kept.append(ln)
+                continue
+            if not s:
+                continue
+            if s in seen:
+                continue
+            seen.add(s)
+            kept.append(ln)
+        # keep header + last (max_lines-1) entries
+        header = [ln for ln in kept if ln.strip().startswith("#")]
+        body = [ln for ln in kept if not ln.strip().startswith("#") and ln.strip()]
+        if len(body) > max_lines:
+            body = body[-max_lines:]
+        out = ("\n".join(header + [""] + body)).strip() + "\n"
+        with open(ASSISTANT_PROFILE_FILE, "w", encoding="utf-8") as fh:
+            fh.write(out)
+    except OSError:
+        pass
 
 def t_her_computer_memory_set(key: str, value: str = "",
                              scope: str = "preference") -> str:
@@ -10032,6 +10064,7 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
     if tts and speaker:
         tts_worker = SentenceSpeaker(speaker, on_start=on_tts_start)
     try:
+        self_repair_used = False
         for round_no in range(1, 7):
             t_llm = time.time()
             streamed = {"text": "", "emitted": False}
@@ -10082,6 +10115,14 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                     calls = pseudo
                     streamed["text"] = ""
                     msg = {"role": "assistant", "content": "", "tool_calls": calls}
+                elif (not self_repair_used
+                      and _has_pseudo_tool_marker((msg.get("content") or streamed["text"] or "").strip())):
+                    self_repair_used = True
+                    messages.append({"role": "assistant",
+                                    "content": (msg.get("content") or streamed["text"] or "").strip()})
+                    messages.append({"role": "user",
+                                    "content": "检测到工具调用文本但未实际执行，请用函数调用形式重新调用工具，不要只输出 JSON 文本。"})
+                    continue
                 else:
                     reply = _strip_dsml_markup(
                         (msg.get("content") or streamed["text"] or "").strip())
