@@ -6418,6 +6418,33 @@ def _her_memory_record_task(goal: str, status: str, steps: int = 0,
         pass
 
 
+def t_assistant_skill_approve(candidate_id: str = "") -> str:
+    try:
+        from assistant_skills import approve_skill, load_candidates
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL 导入技能模块失败：{exc}"
+    cid = str(candidate_id or "").strip()
+    if not cid:
+        cands = load_candidates()
+        if not cands:
+            return "没有待审核的候选技能卡"
+        cid = str(cands[0].get("id") or "")
+    return ("已批准候选技能卡 " + cid) if approve_skill(cid) else ("未找到候选技能卡 " + cid)
+
+
+def t_assistant_skill_reject(candidate_id: str = "") -> str:
+    try:
+        from assistant_skills import reject_skill, load_candidates
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL 导入技能模块失败：{exc}"
+    cid = str(candidate_id or "").strip()
+    if not cid:
+        cands = load_candidates()
+        if not cands:
+            return "没有待审核的候选技能卡"
+        cid = str(cands[0].get("id") or "")
+    return ("已拒绝候选技能卡 " + cid) if reject_skill(cid) else ("未找到候选技能卡 " + cid)
+
 def load_assistant_profile() -> str:
     try:
         with open(ASSISTANT_PROFILE_FILE, "r", encoding="utf-8") as fh:
@@ -8545,6 +8572,8 @@ def t_call_tool(name: str, args: any = None) -> str:
 
 TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_file": t_read_file,
                 "write_file": t_write_file,
+                "assistant_skill_approve": t_assistant_skill_approve,
+                "assistant_skill_reject": t_assistant_skill_reject,
                 "run_command": t_run_command, "run_tests": t_run_tests, "vps_exec": t_vps_exec,
                 "remember": t_remember, "recall_memory": t_recall_memory,
                 "search_conversation": t_search_conversation,

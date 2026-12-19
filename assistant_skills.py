@@ -31,9 +31,21 @@ def _terms(text: str) -> set[str]:
 
 
 def _triggers_for(scenario: str) -> list[str]:
-    words = [w.strip(".,:;!?()[]{}\"'").lower()
-             for w in str(scenario or "").split()]
-    return [w for w in words if len(w) > 2][:12]
+    stop = {"the", "and", "for", "with", "this", "that", "use", "using"}
+    out = []
+    for raw in str(scenario or "").split():
+        w = raw.strip(".,:;!?()[]{}\"'/\\").lower()
+        if len(w) < 3:
+            continue
+        if any(ch.isdigit() for ch in w):
+            continue
+        if "/" in w or "\\" in w:
+            continue
+        if w in stop:
+            continue
+        if w not in out:
+            out.append(w)
+    return out[:12]
 
 
 def _parse_frontmatter(text: str) -> dict[str, Any]:
