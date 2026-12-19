@@ -10661,7 +10661,8 @@ def _her_memory_nudge(text: str, limit: int = 3,
         hits = []
         for t in turns:
             content = str(t.get("content", ""))
-            if content and any(term in content.lower() for term in terms):
+            if content and any(str(term[0] if isinstance(term, tuple) else term)
+                             in content.lower() for term in terms):
                 hits.append(t)
         hits = hits[-2:]
         for t in hits:

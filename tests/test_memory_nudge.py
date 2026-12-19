@@ -38,3 +38,13 @@ def test_memory_nudge_respects_limit(monkeypatch):
     monkeypatch.setattr(vo, "load_memories", lambda: items)
     out = vo._her_memory_nudge("item", limit=2)
     assert out.count("- 项目：") == 2
+
+def test_memory_nudge_recalls_history(monkeypatch):
+    monkeypatch.setattr(vo, "load_memories", lambda: [
+        {"id": "1", "category": "projects", "summary": "her desktop",
+         "detail": "ssh", "last_used_at": 0, "use_count": 0,
+         "created_at": 0}])
+    monkeypatch.setattr(vo, "load_conversation_turns", lambda: [
+        {"role": "user", "content": "her desktop setup", "ts": 0}])
+    out = vo._her_memory_nudge("her")
+    assert "历史用户" in out
