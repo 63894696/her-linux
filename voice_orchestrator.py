@@ -10121,6 +10121,7 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
     try:
         self_repair_used = False
         tool_repair_used = False
+        tools_disabled = False
         for round_no in range(1, 7):
             t_llm = time.time()
             streamed = {"text": "", "emitted": False}
@@ -10142,12 +10143,13 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                 if tts_worker is not None and not _has_pseudo_tool_marker(_streamed["text"]):
                     tts_worker.feed(delta)
 
+            round_tools = [] if tools_disabled else tools
             try:
                 stream_fn = getattr(brain, "stream_chat", None)
                 if stream_fn is not None:
-                    msg = stream_fn(messages, tools, on_delta=on_delta)
+                    msg = stream_fn(messages, round_tools, on_delta=on_delta)
                 else:
-                    msg = brain.chat(messages, tools)
+                    msg = brain.chat(messages, round_tools)
             except Exception as exc:  # noqa: BLE001
                 reply = f"大脑连接失败：{type(exc).__name__}: {str(exc)[:160]}"
                 log_event("brain_error", error=reply)
@@ -10233,6 +10235,8 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                 messages.append({"role": "user",
                                 "content": "工具调用失败，请检查参数并重新调用工具；不要编造结果。"})
                 continue
+            if round_had_tool_failure and tool_repair_used:
+                tools_disabled = True
             if not reply:
                 _fb_msgs = list(messages)
                 _fb_msgs.append({"role": "user",
