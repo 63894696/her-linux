@@ -432,6 +432,42 @@ def reject_skill(candidate_id: str) -> bool:
     return False
 
 
+def approve_formal_skill(skill_id: str) -> bool:
+    """Mark a formal skill card as passed/verified."""
+    path = _path(skill_id, candidate=False)
+    if not path.exists():
+        return False
+    try:
+        card = _parse_frontmatter(path.read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    if not isinstance(card, dict) or not card.get("id"):
+        return False
+    card["passed"] = True
+    card["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    _write_card(card, candidate=False)
+    rebuild_index()
+    return True
+
+
+def reject_formal_skill(skill_id: str) -> bool:
+    """Mark a formal skill card as not passed."""
+    path = _path(skill_id, candidate=False)
+    if not path.exists():
+        return False
+    try:
+        card = _parse_frontmatter(path.read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    if not isinstance(card, dict) or not card.get("id"):
+        return False
+    card["passed"] = False
+    card["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    _write_card(card, candidate=False)
+    rebuild_index()
+    return True
+
+
 def failure_hint(goal: str, limit: int = 3) -> str:
     terms = _terms(goal)
     matches = []

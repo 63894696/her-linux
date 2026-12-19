@@ -38,13 +38,25 @@ def test_tool_call_self_repair_retry(monkeypatch):
 
 def test_skill_approval_voice_shortcut(monkeypatch):
     monkeypatch.setattr(vo, "ensure_mcp_servers", lambda: None)
+    monkeypatch.setattr(vo, "t_assistant_skill_approve_formal",
+                        lambda cid="": "已批准技能卡 x")
+    brain = _FakeBrain()
+    brain.chat = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("brain should not be called"))
+    messages = [{"role": "system", "content": "sys"}]
+    out = vo.process_turn(brain, messages, "批准技能卡", tts=False)
+    assert out == "已批准技能卡 x"
+
+
+def test_candidate_skill_approval_voice_shortcut(monkeypatch):
+    monkeypatch.setattr(vo, "ensure_mcp_servers", lambda: None)
     monkeypatch.setattr(vo, "t_assistant_skill_approve",
                         lambda cid="": "已批准候选技能卡 x")
     brain = _FakeBrain()
     brain.chat = lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("brain should not be called"))
     messages = [{"role": "system", "content": "sys"}]
-    out = vo.process_turn(brain, messages, "批准技能卡", tts=False)
+    out = vo.process_turn(brain, messages, "批准候选技能", tts=False)
     assert out == "已批准候选技能卡 x"
 
 def test_repeated_tool_failures_do_not_loop(monkeypatch):

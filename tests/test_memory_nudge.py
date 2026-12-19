@@ -36,6 +36,7 @@ def test_memory_nudge_respects_limit(monkeypatch):
               "summary": f"item {i}", "detail": "", "last_used_at": 0,
               "use_count": 0, "created_at": 0} for i in range(10)]
     monkeypatch.setattr(vo, "load_memories", lambda: items)
+    monkeypatch.setattr(vo, "load_assistant_profile", lambda: "")
     out = vo._her_memory_nudge("item", limit=2)
     assert out.count("- 项目：") == 2
 
