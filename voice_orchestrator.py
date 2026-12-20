@@ -7098,6 +7098,7 @@ def _bg_announce_process_done(key: str, info: dict, rc) -> None:
 
 _HER_ANNOUNCE_LOCK = threading.Lock()
 _HER_ANNOUNCE_QUEUE: list[dict] = []
+_HER_PLAYBACK_PENDING = False
 
 
 def _her_show_announcement(item: dict) -> None:
@@ -7152,11 +7153,41 @@ def _her_announce(text: str, speak: bool = True) -> str:
     return text
 
 
-def _release_turn() -> None:
-    """结束当前回合：回到 idle，释放锁，再补播排队的后台告知。"""
+def _release_turn(flush: bool = True, flush_announcements: bool | None = None,
+                  defer: bool = False, defer_flush: bool = False,
+                  defer_announcement: bool = False,
+                  defer_announcements: bool = False, **_kw) -> None:
+    """结束当前回合：回到 idle，释放锁，再按需补播排队的后台告知。
+
+    文字/浏览器回合的回复音频由前端播放，补播需等前端播完后再触发，
+    因此这些回合传入 defer/flush=False，不在服务器回合结束时补播。
+    """
+    if flush_announcements is not None:
+        flush = bool(flush_announcements)
+    if defer or defer_flush or defer_announcement or defer_announcements:
+        flush = False
     ui_set("idle")
     TURN_LOCK.release()
+    if flush:
+        _her_flush_announcements()
+    else:
+        # 保持排队，等前端音频播完后通过 /os1/local/playback_done 触发
+        global _HER_PLAYBACK_PENDING
+        _HER_PLAYBACK_PENDING = True
+
+
+def _her_playback_done() -> None:
+    """前端本轮回复音频播完后调用：刷新排队的后台告知。"""
+    global _HER_PLAYBACK_PENDING
+    _HER_PLAYBACK_PENDING = False
     _her_flush_announcements()
+
+
+# 兼容可能的命名
+_her_flush_after_playback = _her_playback_done
+_her_playback_finished = _her_playback_done
+playback_done = _her_playback_done
+flush_announcements_after_playback = _her_playback_done
 
 
 def _her_bg_status_from_result(result: str) -> tuple[str, str]:
@@ -12614,6 +12645,16 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
                 if role in ("user", "assistant") and text:
                     ui_set(add={"role": role, "text": text})
                 self._send(200, '{"ok":true}')
+            elif path in ("/os1/local/playback_done", "/os1/local/audio_done",
+                          "/os1/local/speak_done", "/os1/local/played",
+                          "/os1/local/announcement_flush"):
+                global _HER_PLAYBACK_PENDING
+                _HER_PLAYBACK_PENDING = False
+                try:
+                    _her_flush_announcements()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._send(200, '{"ok":true}')
             elif path == "/os1/local/interrupt":
                 self._send(200, json.dumps(
                     {"ok": True, "message": interrupt_speech()},
@@ -13220,7 +13261,7 @@ def browser_turn(a, speaker: Speaker, brain, messages, audio_b64: str) -> dict:
                 os.remove(p)
             except OSError:
                 pass
-        _release_turn()
+        _release_turn(flush=False)
 
 
 def host_mic_turn(a, speaker: Speaker, brain, messages) -> dict:
@@ -13308,7 +13349,7 @@ def text_turn(a, speaker: Speaker, brain, messages, text: str) -> dict:
         return {"error": str(exc)[:200], "text": "", "reply": "",
                 "audio_b64": ""}
     finally:
-        _release_turn()
+        _release_turn(flush=False)
 
 
 def open_text_dialog(a, speaker: Speaker, brain, messages) -> None:

@@ -111,6 +111,26 @@ def _patch_ring_order(text: str) -> tuple[str, bool]:
     return text[:m.start()] + repl + text[m.end():], True
 
 
+def _patch_playback_done(text: str) -> tuple[str, bool]:
+    """文字/浏览器回合音频播完后通知服务器刷新后台告知队列。"""
+    if "/os1/local/playback_done" in text:
+        return text, False
+    changed = False
+    old1 = "await S(await e.json())"
+    new1 = ("await S(await e.json());"
+            "fetch(`${r}/os1/local/playback_done`,{method:`POST`}).catch(()=>{})")
+    if old1 in text:
+        text = text.replace(old1, new1, 1)
+        changed = True
+    old2 = ":await S(t)"
+    new2 = (":await S(t);"
+            "fetch(`${r}/os1/local/playback_done`,{method:`POST`}).catch(()=>{})")
+    if old2 in text:
+        text = text.replace(old2, new2, 1)
+        changed = True
+    return text, changed
+
+
 def patch_bundle(path: str) -> bool:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         text = fh.read()
@@ -119,13 +139,14 @@ def patch_bundle(path: str) -> bool:
     text, changed2 = _patch_chip_wait(text)
     text, changed3 = _patch_state_poll_busy(text)
     text, changed4 = _patch_ring_order(text)
+    text, changed5 = _patch_playback_done(text)
     if text == original:
         return False
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     os.replace(tmp, path)
-    return bool(changed1 or changed2 or changed3 or changed4)
+    return bool(changed1 or changed2 or changed3 or changed4 or changed5)
 
 
 def ensure_web_ui_patched(dist_dir: str) -> list[str]:
