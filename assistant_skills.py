@@ -432,8 +432,8 @@ def reject_skill(candidate_id: str) -> bool:
     return False
 
 
-def approve_formal_skill(skill_id: str) -> bool:
-    """Mark a formal skill card as passed/verified."""
+def set_formal_skill_passed(skill_id: str, passed: bool) -> bool:
+    """Set the passed flag on a formal skill card."""
     path = _path(skill_id, candidate=False)
     if not path.exists():
         return False
@@ -443,25 +443,7 @@ def approve_formal_skill(skill_id: str) -> bool:
         return False
     if not isinstance(card, dict) or not card.get("id"):
         return False
-    card["passed"] = True
-    card["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    _write_card(card, candidate=False)
-    rebuild_index()
-    return True
-
-
-def reject_formal_skill(skill_id: str) -> bool:
-    """Mark a formal skill card as not passed."""
-    path = _path(skill_id, candidate=False)
-    if not path.exists():
-        return False
-    try:
-        card = _parse_frontmatter(path.read_text(encoding="utf-8"))
-    except OSError:
-        return False
-    if not isinstance(card, dict) or not card.get("id"):
-        return False
-    card["passed"] = False
+    card["passed"] = bool(passed)
     card["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
     _write_card(card, candidate=False)
     rebuild_index()

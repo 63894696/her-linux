@@ -188,10 +188,10 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
 6. 用户问邮箱/新邮件时用 mail_refresh 拉取 AgentMail 收件箱，再用一句话汇报。
 7. 发信/回复用 mail_send / mail_reply；它们自己会生成待确认草稿。
    直接调用工具，不要在调用前先用文字复述再等用户点头；工具返回后再请用户确认。
-8. 工具可用性：系统已提供工具列表时，你必须真正调用工具完成任务，绝不能声称"这一轮被要求不调用工具"或"不能调用工具"。用户要求写文件、创建文件、修改文件时，必须调用 write_file 或对应工具，不能只说"下一轮再做"或"还没落盘"。工具不可用时系统会明确告知，不要自行编造限制。
-8b. 流程纪律：需求模糊先反问一句，不猜；多步骤任务先给 3-5 行计划，用户点头再执行；
+8. 流程纪律：需求模糊先反问一句，不猜；多步骤任务先给 3-5 行计划，用户点头再执行；
    长文档或大改动分块写，每块写完汇报一句并给路径；改动后用 code_search / run_tests 校验，
    不靠“应该没问题”；每次工具调用后一句话汇报结果和路径。不要把工具参数当成回答文本输出。
+   工具列表已提供时必须直接调用工具；不要声称“不能调用工具”或被要求不调用工具。
    不要声称已发送。用户说“发送/取消”或点弹窗后由系统执行。
 8. 个人日程**只用 caldav_agenda / caldav_create / caldav_delete**（Radicale）。
    AgentMail 的 calendar_agenda / calendar_create / calendar_delete 仅用于处理邮件邀请，
@@ -6449,10 +6449,9 @@ def t_assistant_skill_reject(candidate_id: str = "") -> str:
     return ("已拒绝候选技能卡 " + cid) if reject_skill(cid) else ("未找到候选技能卡 " + cid)
 
 
-def t_assistant_skill_approve_formal(skill_id: str = "") -> str:
-    """批准正式技能卡，供语音直接调用。"""
+def _formal_skill_card(skill_id: str, passed: bool, ok: str) -> str:
     try:
-        from assistant_skills import approve_formal_skill, load_skills
+        from assistant_skills import set_formal_skill_passed, load_skills
     except Exception as exc:  # noqa: BLE001
         return f"FAIL 导入技能模块失败：{exc}"
     sid = str(skill_id or "").strip()
@@ -6461,22 +6460,15 @@ def t_assistant_skill_approve_formal(skill_id: str = "") -> str:
         if not skills:
             return "没有待审核的技能卡"
         sid = str(skills[0].get("id") or "")
-    return ("已批准技能卡 " + sid) if approve_formal_skill(sid) else ("未找到技能卡 " + sid)
+    return (ok + sid) if set_formal_skill_passed(sid, passed) else ("未找到技能卡 " + sid)
+
+
+def t_assistant_skill_approve_formal(skill_id: str = "") -> str:
+    return _formal_skill_card(skill_id, True, "已批准技能卡 ")
 
 
 def t_assistant_skill_reject_formal(skill_id: str = "") -> str:
-    """拒绝正式技能卡，供语音直接调用。"""
-    try:
-        from assistant_skills import reject_formal_skill, load_skills
-    except Exception as exc:  # noqa: BLE001
-        return f"FAIL 导入技能模块失败：{exc}"
-    sid = str(skill_id or "").strip()
-    if not sid:
-        skills = load_skills()
-        if not skills:
-            return "没有待审核的技能卡"
-        sid = str(skills[0].get("id") or "")
-    return ("已拒绝技能卡 " + sid) if reject_formal_skill(sid) else ("未找到技能卡 " + sid)
+    return _formal_skill_card(skill_id, False, "已拒绝技能卡 ")
 
 
 def t_assistant_skill_dedupe() -> str:
@@ -10091,30 +10083,27 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
         return reply
     # 语音快捷：技能卡审核与去重，不走模型
     _skill_shortcut = None
-    _skill_shortcut_map = (
+    for prefix, action in (
         ("批准候选技能", "approve_candidate"),
         ("批准技能卡", "approve_formal"),
         ("拒绝候选技能", "reject_candidate"),
         ("拒绝技能卡", "reject_formal"),
         ("技能卡去重", "dedupe"),
         ("合并技能卡", "dedupe"),
-    )
-    for prefix, action in _skill_shortcut_map:
+    ):
         if txt.startswith(prefix):
-            _skill_shortcut = (prefix, action, txt[len(prefix):].strip())
+            _skill_shortcut = (action, txt[len(prefix):].strip())
             break
     if _skill_shortcut:
-        prefix, action, rest = _skill_shortcut
-        if action == "approve_candidate":
-            result = t_assistant_skill_approve(rest)
-        elif action == "approve_formal":
-            result = t_assistant_skill_approve_formal(rest)
-        elif action == "reject_candidate":
-            result = t_assistant_skill_reject(rest)
-        elif action == "reject_formal":
-            result = t_assistant_skill_reject_formal(rest)
-        else:
-            result = t_assistant_skill_dedupe()
+        action, rest = _skill_shortcut
+        _actions = {
+            "approve_candidate": lambda: t_assistant_skill_approve(rest),
+            "approve_formal": lambda: t_assistant_skill_approve_formal(rest),
+            "reject_candidate": lambda: t_assistant_skill_reject(rest),
+            "reject_formal": lambda: t_assistant_skill_reject_formal(rest),
+            "dedupe": lambda: t_assistant_skill_dedupe(),
+        }
+        result = _actions[action]()
         messages.append({"role": "user", "content": user_text})
         messages.append({"role": "assistant", "content": result})
         reply = result
