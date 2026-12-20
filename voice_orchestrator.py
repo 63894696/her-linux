@@ -4006,6 +4006,21 @@ def t_computer_open(app: str, url: str = "") -> str:
 def t_computer_windows() -> str:
     if not CUA_STATE["connected"]:
         return "电脑操作已撤销，需要重新启用"
+    if os.name != "nt":
+        xdotool = shutil.which("xdotool")
+        if not xdotool:
+            return "读取窗口失败：未找到 xdotool"
+        try:
+            out = subprocess.run(
+                [xdotool, "search", "--onlyvisible", "--name", ".*", "getwindowname", "%@"],
+                env=_gui_env(), capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=20)
+        except subprocess.TimeoutExpired:
+            return "读取窗口超时"
+        lines = [ln.strip() for ln in (out.stdout or "").splitlines()
+                 if ln.strip()]
+        cua_activity("查看窗口", f"{len(lines)} 个")
+        return "\n".join(lines[:20]) if lines else "当前没有带标题的窗口"
     ps = ("Get-Process | Where-Object {$_.MainWindowTitle} | "
           "Select-Object -First 15 ProcessName,MainWindowTitle | "
           "Format-Table -AutoSize | Out-String -Width 200")
