@@ -7140,19 +7140,9 @@ def _her_show_announcement(item: dict) -> None:
     spoken = False
     speaker = ACTIVE_SPEAKER
     if item.get("speak", True) and speaker is not None:
-        # 等待上一条语音播报结束后再开始，避免重叠
-        deadline = time.time() + 60.0
-        while _HER_PLAYBACK_PENDING and time.time() < deadline:
-            time.sleep(0.2)
-        if _HER_PLAYBACK_PENDING:
-            # 仍未播放完，重新排队，稍后再试
-            with _HER_ANNOUNCE_LOCK:
-                _HER_ANNOUNCE_QUEUE.insert(0, item)
-            return
         try:
             ui_set("speaking")
-            with _HER_SPEECH_LOCK:
-                say_local(speaker, text[:300], tts=True)
+            say_local(speaker, text[:300], tts=True)
             spoken = True
         except Exception:  # noqa: BLE001
             pass
