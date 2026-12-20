@@ -42,8 +42,21 @@ def test_skill_hint_injected_into_task_history(monkeypatch, tmp_path):
 
     import assistant_skills as a
     monkeypatch.setattr(a, "skill_hint", lambda goal: "SKILL_REUSE_HINT")
+    recorded = []
+    monkeypatch.setattr(
+        a, "record_task_skill",
+        lambda goal, status, steps=0, note="", hist=None:
+            recorded.append(list(hist or [])),
+    )
 
-    out = vo.t_her_computer_task("dry run task", 4, dry_run=True)
-    assert "预演结果" in out
-    hist = getattr(vo, "_HER_LAST_TASK_HISTORY", [])
-    assert any("SKILL_REUSE_HINT" in str(x) for x in hist)
+    monkeypatch.setattr(
+        vo, "_her_task_command_risk",
+        lambda cmd, exists=None: "敏感命令",
+    )
+    out = vo.t_her_computer_task("risky task", 4)
+    assert "任务待确认" in out
+    assert not hasattr(vo, "_HER_LAST_TASK_HISTORY")
+    assert any(
+        "SKILL_REUSE_HINT" in str(x)
+        for hist in recorded for x in hist
+    )

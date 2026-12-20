@@ -176,7 +176,7 @@ def _patch_listening_ring(text: str) -> tuple[str, bool]:
 
 
 def _patch_speech_fallback(text: str) -> tuple[str, bool]:
-    """无音频时保持静音，不再用浏览器 speechSynthesis 乱读。"""
+    """无音频时保持静音并取消残留朗读，不用浏览器 speechSynthesis 乱读。"""
     changed = False
     main_new = "else if(e.reply){speechSynthesis.cancel()}"
     main_old = [
@@ -198,9 +198,11 @@ def _patch_speech_fallback(text: str) -> tuple[str, bool]:
     audio_part = ("n.audio_b64){let e=new Audio(`data:${n.mime||`audio/mpeg`};base64,"
                   "${n.audio_b64}`);await new Promise(t=>{e.onended=t,e.onerror=t,"
                   "e.play().catch(t)})}")
-    panel_new = (audio_part + "else if(n.reply){}"
+    panel_new = (audio_part + "else if(n.reply){speechSynthesis.cancel()}"
                  "fetch(`/os1/local/playback_done`,{method:`POST`}).catch(()=>void 0);")
     panel_old = [
+        audio_part + "else if(n.reply){}"
+        "fetch(`/os1/local/playback_done`,{method:`POST`}).catch(()=>void 0);",
         audio_part + "else if(n.reply){let e=new "
         "SpeechSynthesisUtterance(n.reply);e.lang=`zh-CN`;"
         "await new Promise(t=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),t())},"

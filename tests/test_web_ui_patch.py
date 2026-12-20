@@ -64,6 +64,8 @@ def test_patch_speech_fallback_stays_silent(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert "speechSynthesis.speak" not in text
     assert "else if(e.reply){speechSynthesis.cancel()}" in text
+    assert "else if(n.reply){speechSynthesis.cancel()}" in text
+    assert "else if(n.reply){}" not in text
     assert "/os1/local/playback_done" in text
     assert p.ensure_web_ui_patched(str(tmp_path)) == []
 

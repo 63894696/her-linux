@@ -5323,7 +5323,7 @@ def _her_task_execute_plan(goal: str, plan: dict,
         state["checks_passed"] = True
     summary = str(plan.get("summary") or plan.get("reason") or "").strip()
     _her_task_plan_cache_save(goal, plan)
-    _her_memory_record_task(goal, "done", len(cmds), "命令模式")
+    _her_memory_record_task(goal, "done", len(cmds), "命令模式", history)
     return (f"任务完成（命令模式，{len(cmds)}条命令）：{summary}", history)
 
 
@@ -5727,7 +5727,6 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
                 pass
 
     history: list[str] = []
-    globals()["_HER_LAST_TASK_HISTORY"] = history
     try:
         if os.path.exists(_HER_TASK_STOP_FILE):
             os.remove(_HER_TASK_STOP_FILE)
@@ -5791,7 +5790,8 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
                 reason = "；".join(risks)
                 _her_save_pending_confirm(goal, plan_norm, reason,
                                           remaining=max(1, max_steps))
-                _her_memory_record_task(goal, "confirm", 0, "敏感动作待确认")
+                _her_memory_record_task(goal, "confirm", 0, "敏感动作待确认",
+                                        history)
                 timing.log("confirm", t_confirm, outcome="pending")
                 _progress("等待用户确认敏感动作")
                 preview = " | ".join(
@@ -6030,7 +6030,7 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
                 summary = (str(verify.get("summary") or "").strip()
                            or str(action.get("summary") or "").strip()
                            or plan or obs or "校验命令通过")
-                _her_memory_record_task(goal, "done", step, summary)
+                _her_memory_record_task(goal, "done", step, summary, history)
                 _cleanup(view_path, frame_path)
                 return (f"任务完成（{step}步）：{summary}\n"
                         + "\n".join(history[-6:]))
@@ -6102,7 +6102,7 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
         if act == "handoff":
             _cleanup(view_path, frame_path)
             _her_memory_record_task(goal, "handoff", step,
-                                    "用户交接")
+                                    "用户交接", history)
             return (f"任务暂停（交接）：{result_text}\n"
                     + "\n".join(history[-8:]))
         _MUTATING_ACTIONS = {"click", "type", "key", "open", "drag", "point"}
@@ -6120,7 +6120,7 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
         if consecutive_failures >= 3:
             _cleanup(view_path, frame_path)
             _her_memory_record_task(goal, "failed", step,
-                                    f"连续 {consecutive_failures} 步失败")
+                                    f"连续 {consecutive_failures} 步失败", history)
             return (f"任务中止：连续 {consecutive_failures} 步失败。\n"
                     + "\n".join(history[-8:]))
         history.append(f"  执行：{result_text[:200]}")
@@ -6191,7 +6191,7 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
             and _her_screen_changed(last_verify_fp, frame_fp) is False):
         _cleanup(view_path, frame_path)
         _her_memory_record_task(goal, "not_done", max_steps,
-                                "屏幕未变化，拒绝旧帧验收")
+                                "屏幕未变化，拒绝旧帧验收", history)
         return (f"达到最大步数 {max_steps}，尚未确认完成"
                 "（屏幕自上次验收未变化）。\n"
                 + "\n".join(history[-8:]))
@@ -6215,10 +6215,10 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
     if verify.get("done") is True:
         summary = (str(verify.get("summary") or "").strip()
                    or ("校验命令通过" if available_checks else ""))
-        _her_memory_record_task(goal, "done", max_steps, summary)
+        _her_memory_record_task(goal, "done", max_steps, summary, history)
         return (f"任务完成：{summary}\n"
                 + "\n".join(history[-6:]))
-    _her_memory_record_task(goal, "not_done", max_steps, "未确认完成")
+    _her_memory_record_task(goal, "not_done", max_steps, "未确认完成", history)
     return (f"达到最大步数 {max_steps}，尚未确认完成。\n"
             + "\n".join(history[-8:]))
 
@@ -6493,7 +6493,7 @@ def _her_memory_preferences_text() -> str:
 
 
 def _her_memory_record_task(goal: str, status: str, steps: int = 0,
-                           note: str = "") -> None:
+                           note: str = "", history: list[str] | None = None) -> None:
     data = _her_memory_load()
     hist = data.setdefault("history", [])
     hist.append({"goal": goal[:200], "status": status,
@@ -6504,8 +6504,7 @@ def _her_memory_record_task(goal: str, status: str, steps: int = 0,
     _her_memory_save(data)
     try:
         from assistant_skills import record_task_skill
-        _hist = globals().get("_HER_LAST_TASK_HISTORY") or []
-        record_task_skill(goal, status, steps, note, _hist)
+        record_task_skill(goal, status, steps, note, history or [])
     except Exception:  # noqa: BLE001
         pass
 
