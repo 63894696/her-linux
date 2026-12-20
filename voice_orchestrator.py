@@ -177,7 +177,9 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    记住的条目，能直接回答，不要说没有记忆）；需要给用户看多个选项/清单时用 show_canvas。
 5. 本机电脑操作用这些工具：computer_open / computer_windows / computer_screenshot /
    computer_control / computer_click / computer_type / computer_ui。
-   点击和输入只生成待确认动作，确认后才执行；不允许操作未列出的程序。
+   需要坐标点击时，先 computer_screenshot(grid=true) 获取带编号网格，再用
+   computer_click(cell="B3") 这类格子编号点击；点击和输入只生成待确认动作，
+   确认后才执行；不允许操作未列出的程序。
    用户说“别动我电脑”用 computer_control 的 disable。
    远端“她自己的电脑”（100.96.123.58 的虚拟桌面）用 her_computer_screenshot /
    her_computer_click(x,y,button,clicks) / her_computer_type(text) /
@@ -413,8 +415,11 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "computer_screenshot",
-        "description": "截取用户主屏幕并保存为 PNG，返回文件路径。",
-        "parameters": {"type": "object", "properties": {}},
+        "description": "截取用户主屏幕并保存为 PNG，返回文件路径。grid=true 时叠加带字母/数字编号的辅助线。",
+        "parameters": {"type": "object", "properties": {
+            "grid": {"type": "boolean",
+                     "description": "是否叠加带编号的横竖辅助线"}},
+            "required": []},
     },
 }, {
     "type": "function",
@@ -529,7 +534,9 @@ TOOLS = [{
                         "description": "要点击的控件名（按钮/菜单/链接/输入框等，模糊匹配）"},
             "window": {"type": "string", "description": "窗口标题子串"},
             "x": {"type": "integer"},
-            "y": {"type": "integer"}},
+            "y": {"type": "integer"},
+            "cell": {"type": "string",
+                     "description": "网格编号，如 A1、B3；需先用带网格截图"}},
             "required": []},
     },
 }, {
@@ -4100,7 +4107,68 @@ def t_computer_windows() -> str:
     return text[-3000:] if text else "当前没有带标题的窗口"
 
 
-def t_computer_screenshot() -> str:
+GRID_SIZE = 100
+LAST_SCREENSHOT_SIZE = {"width": 0, "height": 0, "path": ""}
+
+
+def _cell_to_xy(cell: str, width: int, height: int):
+    """把 A1 这类格子编号转换成屏幕坐标中心点。"""
+    m = re.fullmatch(r"([A-Za-z]+)(\d+)", str(cell or "").strip())
+    if not m:
+        return None
+    letters = m.group(1).upper()
+    row = int(m.group(2))
+    if row < 1:
+        return None
+    col = 0
+    for ch in letters:
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    col -= 1
+    if col < 0:
+        return None
+    x = col * GRID_SIZE + GRID_SIZE // 2
+    y = (row - 1) * GRID_SIZE + GRID_SIZE // 2
+    if width > 0:
+        x = max(0, min(width - 1, x))
+    if height > 0:
+        y = max(0, min(height - 1, y))
+    return x, y
+
+
+def _draw_grid_overlay(path: str) -> str:
+    """在截图上叠加带编号的横竖辅助线，返回新文件路径。"""
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.open(path).convert("RGB")
+    width, height = img.size
+    LAST_SCREENSHOT_SIZE["width"] = width
+    LAST_SCREENSHOT_SIZE["height"] = height
+    LAST_SCREENSHOT_SIZE["path"] = path
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=14)
+    except Exception:
+        font = ImageFont.load_default()
+    # 竖线与列号
+    for i in range(0, width, GRID_SIZE):
+        draw.line((i, 0, i, height), fill=(220, 40, 40), width=1)
+        label = ""
+        n = i // GRID_SIZE
+        if n < 26:
+            label = chr(ord("A") + n)
+        else:
+            label = f"C{n + 1}"
+        draw.text((i + 4, 4), label, fill=(220, 40, 40), font=font)
+    # 横线与行号
+    for j in range(0, height, GRID_SIZE):
+        draw.line((0, j, width, j), fill=(220, 40, 40), width=1)
+        label = str(j // GRID_SIZE + 1)
+        draw.text((4, j + 4), label, fill=(220, 40, 40), font=font)
+    grid_path = path.replace(".png", "_grid.png")
+    img.save(grid_path)
+    return grid_path
+
+
+def t_computer_screenshot(grid: bool = False) -> str:
     if not CUA_STATE["connected"]:
         return "电脑操作已撤销，需要重新启用"
     os.makedirs(CUA_DIR, exist_ok=True)
@@ -4144,21 +4212,45 @@ def t_computer_screenshot() -> str:
             return "截屏超时"
         if out.returncode != 0 or not os.path.isfile(path):
             return f"截屏失败：{(out.stderr or out.stdout or '')[-200:]}"
+    try:
+        from PIL import Image
+        with Image.open(path) as _im:
+            LAST_SCREENSHOT_SIZE["width"] = _im.width
+            LAST_SCREENSHOT_SIZE["height"] = _im.height
+            LAST_SCREENSHOT_SIZE["path"] = path
+    except Exception:
+        pass
+    if grid:
+        try:
+            grid_path = _draw_grid_overlay(path)
+            cua_activity("截屏", grid_path)
+            return f"带网格截图已保存：{grid_path}"
+        except Exception as exc:  # noqa: BLE001
+            return f"截图已保存：{path}（网格生成失败：{str(exc)[:80]}）"
     cua_activity("截屏", path)
     return f"截图已保存：{path}"
 
 
-def prepare_cua_click(x=None, y=None, window="", element=""):
+def prepare_cua_click(x=None, y=None, window="", element="", cell=""):
     element = str(element).strip() if element else ""
     window = str(window).strip() if window else ""
+    cell = str(cell).strip() if cell else ""
     if element and not window:
         return "按控件名点击需要同时指定 window（窗口标题子串）。"
-    if not element:
+    if cell:
+        if not LAST_SCREENSHOT_SIZE.get("width"):
+            t_computer_screenshot()
+        xy = _cell_to_xy(cell, LAST_SCREENSHOT_SIZE.get("width", 0),
+                         LAST_SCREENSHOT_SIZE.get("height", 0))
+        if xy is None:
+            return "无效的格子坐标，格式如 B3"
+        x, y = xy
+    if not element and not cell:
         try:
             x = int(x)
             y = int(y)
         except (TypeError, ValueError):
-            return "需要 element（控件名）或整数 x/y 坐标。"
+            return "需要 element（控件名）、格子编号（如 B3）或整数 x/y 坐标。"
     action_id = f"cua_{int(time.time() * 1000)}"
     draft = {"kind": "click", "window": window, "element": element}
     if element:
@@ -4166,7 +4258,11 @@ def prepare_cua_click(x=None, y=None, window="", element=""):
     else:
         draft["x"] = x
         draft["y"] = y
-        lines = [f"操作：点击屏幕坐标 ({x}, {y})"]
+        if cell:
+            draft["cell"] = cell
+            lines = [f"操作：点击格子 {cell}（坐标 ({x}, {y})）"]
+        else:
+            lines = [f"操作：点击屏幕坐标 ({x}, {y})"]
     PENDING_CUA[action_id] = draft
     if window:
         lines.append(f"目标窗口：{window}")
@@ -4220,8 +4316,8 @@ def prepare_cua_type(text, window="", element="", replace=False):
     return "已准备输入操作，等待用户确认。请让用户确认执行，不要说已经完成。"
 
 
-def t_computer_click(x=None, y=None, window="", element=""):
-    return prepare_cua_click(x, y, window, element)
+def t_computer_click(x=None, y=None, window="", element="", cell=""):
+    return prepare_cua_click(x, y, window, element, cell)
 
 
 def t_computer_type(text, window="", element="", replace=False):
