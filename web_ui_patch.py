@@ -223,7 +223,7 @@ def _patch_speech_fallback(text: str) -> tuple[str, bool]:
     return text, changed
 
 
-def _patch_pages_current(text: str) -> tuple[str, bool]:
+def _patch_pages_current(text: str) -> tuple[str, bool, list[str]]:
     """各栏目页面文案对齐当前实际部署：Edge 语音、VNC 云端、本机 Linux、本机服务。"""
     pairs = [
         ("温暖 · 不急 · Fish Drama 3",
@@ -253,11 +253,14 @@ def _patch_pages_current(text: str) -> tuple[str, bool]:
         ("Composio 尚未连接 ${e}。", "暂不支持在页面内连接 ${e}。"),
     ]
     changed = False
+    missing: list[str] = []
     for old, new in pairs:
         if old in text:
             text = text.replace(old, new, 1)
             changed = True
-    return text, changed
+        elif new not in text:
+            missing.append(old)
+    return text, changed, missing
 
 
 def patch_bundle(path: str) -> bool:
@@ -271,7 +274,7 @@ def patch_bundle(path: str) -> bool:
     text, changed7 = _patch_listening_ring(text)
     text, changed5 = _patch_playback_done(text)
     text, changed6 = _patch_speech_fallback(text)
-    text, changed8 = _patch_pages_current(text)
+    text, changed8, missing8 = _patch_pages_current(text)
     if text == original:
         return False
     tmp = path + ".tmp"
@@ -282,16 +285,45 @@ def patch_bundle(path: str) -> bool:
                 or changed6 or changed7 or changed8)
 
 
+WEB_PATCH_MISSING: list[str] = []
+
+
 def ensure_web_ui_patched(dist_dir: str) -> list[str]:
+    global WEB_PATCH_MISSING
     changed: list[str] = []
+    missing_all: list[str] = []
     pattern = os.path.join(dist_dir, "assets", "index-*.js")
     for path in sorted(glob.glob(pattern)):
         try:
+            before = open(path, "r", encoding="utf-8", errors="replace").read()
+            text = before
+            # dry-run missing detection on original bundle
+            try:
+                _, _, miss = _patch_pages_current(text)
+                missing_all.extend(miss)
+            except Exception:  # noqa: BLE001
+                pass
             if patch_bundle(path):
                 changed.append(os.path.basename(path))
         except OSError:
             continue
+    WEB_PATCH_MISSING = sorted(set(missing_all))
     return changed
+
+
+def web_patch_status(dist_dir: str) -> dict:
+    """Return which page patches are missing from the current bundle (dry run)."""
+    missing_all: list[str] = []
+    pattern = os.path.join(dist_dir, "assets", "index-*.js")
+    for path in sorted(glob.glob(pattern)):
+        try:
+            text = open(path, "r", encoding="utf-8", errors="replace").read()
+            _, _, miss = _patch_pages_current(text)
+            missing_all.extend(miss)
+        except OSError:
+            continue
+    return {"missing": sorted(set(missing_all)),
+            "checked": True}
 
 
 def main() -> int:

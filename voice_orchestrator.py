@@ -77,6 +77,8 @@ L2_MODEL = "minicpm5"
 SYS_PY = r"C:\Program Files\Python312\python.exe"
 ASR_SRC = r"C:\Users\Administrator\voice_input\src"
 RUN_DIR = os.path.join(HERE, "runs", "voice")
+_MODE_STATE_FILE = None
+MODE_STATE_FILE = None
 HER_VNC_HOST = "100.96.123.58"
 HER_VNC_SSH_PORT = 49108
 HER_VNC_RFB_PORT = 5900
@@ -9105,6 +9107,13 @@ class Speaker:
             self.engine, self.voice_id = "edge", self.voice
         elif self.voice in SAPI_VOICES:
             self.engine, self.voice_id = "sapi", SAPI_VOICES[self.voice]
+        elif self.voice in ("local", "espeak", "piper", "local-tts") or \
+                self.voice.startswith(("local:", "espeak:", "piper:")):
+            self.engine = "local"
+            if ":" in self.voice:
+                self.voice_id = self.voice.split(":", 1)[1].strip() or "auto"
+            else:
+                self.voice_id = self.voice
         else:
             self.engine, self.voice_id = "sapi", self.voice
 
@@ -9132,6 +9141,8 @@ class Speaker:
                         Speaker("huihui", self.rate, self.volume)._sapi(text)
             elif self.engine == "fish":
                 self._fish(text)
+            elif self.engine == "local":
+                self._local(text)
             else:
                 self._sapi(text)
         except Exception as exc:  # noqa: BLE001
@@ -9195,6 +9206,34 @@ class Speaker:
                 os.remove(txt)
             except OSError:
                 pass
+
+    def _local(self, text: str) -> None:
+        import shutil as _shutil  # noqa: PLC0415
+        os.makedirs(RUN_DIR, exist_ok=True)
+        wav = os.path.join(RUN_DIR, f"tts_local_{os.getpid()}_{threading.get_ident()}_{int(time.time()*1000)}.wav")
+        txt = wav[:-4] + ".txt"
+        with open(txt, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        try:
+            piper_bin = _shutil.which("piper")
+            model = os.environ.get("PIPER_MODEL", "").strip()
+            if piper_bin and model and os.path.isfile(model):
+                with open(txt, "r", encoding="utf-8") as fin:
+                    subprocess.run([piper_bin, "--model", model, "--output_file", wav],
+                                   stdin=fin, capture_output=True, text=True, timeout=120)
+            else:
+                espeak = _shutil.which("espeak-ng") or "espeak-ng"
+                subprocess.run([espeak, "-v", "zh", "-w", wav, text],
+                               capture_output=True, text=True, timeout=120)
+            if not os.path.exists(wav):
+                raise RuntimeError("本地 TTS 未生成音频")
+            self._play(wav)
+        finally:
+            for pth in (wav, txt):
+                try:
+                    os.remove(pth)
+                except OSError:
+                    pass
 
     def _edge_voice_id(self) -> str:
         """Edge 回退音色：非 Edge 音色（如百炼 ID）用默认晓晓。"""
@@ -10358,6 +10397,57 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                 status_cb("speaking")
             say_local(speaker, reply, tts=True)
         return reply
+    # 模式切换短语：不走模型，直接切换
+    _mode_norm = re.sub(r"[\s，。！？、]", "", str(user_text or ""))
+    _mode_map = {
+        "在线模式": "online", "混合模式": "hybrid", "离线模式": "offline",
+        "在线": "online", "混合": "hybrid", "离线": "offline",
+        "退出离线模式": "online", "退出离线": "online",
+    }
+    if _mode_norm in _mode_map:
+        _target = _mode_map[_mode_norm]
+        reply = set_mode(_target, speaker=speaker, announce=True)
+        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "assistant", "content": reply})
+        print(f"助手: {reply}", flush=True)
+        log_event("reply", brain=BRAIN_NAME["name"], text=reply,
+                  total_s=round(time.time() - t_start, 1))
+        if reply_cb:
+            reply_cb(reply)
+        if tts and speaker:
+            if status_cb:
+                status_cb("speaking")
+            say_local(speaker, reply, tts=True)
+        return reply
+    if _mode_norm in ("严格隐私模式", "开启严格隐私模式", "进入严格隐私模式"):
+        reply = set_strict_privacy(True, speaker=speaker, announce=True)
+        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "assistant", "content": reply})
+        print(f"助手: {reply}", flush=True)
+        log_event("reply", brain=BRAIN_NAME["name"], text=reply,
+                  total_s=round(time.time() - t_start, 1))
+        if reply_cb:
+            reply_cb(reply)
+        if tts and speaker:
+            if status_cb:
+                status_cb("speaking")
+            say_local(speaker, reply, tts=True)
+        return reply
+    if _mode_norm in ("退出严格隐私模式", "关闭严格隐私模式"):
+        reply = set_strict_privacy(False, speaker=speaker, announce=True)
+        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "assistant", "content": reply})
+        print(f"助手: {reply}", flush=True)
+        log_event("reply", brain=BRAIN_NAME["name"], text=reply,
+                  total_s=round(time.time() - t_start, 1))
+        if reply_cb:
+            reply_cb(reply)
+        if tts and speaker:
+            if status_cb:
+                status_cb("speaking")
+            say_local(speaker, reply, tts=True)
+        return reply
+
     has_tools = getattr(brain, "supports_tools", True)
     tools = [] if not has_tools else (
         TOOLS_OFFLINE if MODE["name"] == "offline" else TOOLS)
@@ -11358,6 +11448,117 @@ def set_full_access(on: bool) -> str:
             if FULL_ACCESS["on"] else "已关闭完全访问，写操作/风险命令将恢复确认。")
 
 
+STRICT_PRIVACY = {"on": False, "prev_mode": "online"}
+
+
+def _mode_state_path() -> str:
+    for key in ("_MODE_STATE_FILE", "MODE_STATE_FILE"):
+        val = globals().get(key)
+        if val:
+            return str(val)
+    d = globals().get("_HER_MEMORY_DIR", RUN_DIR)
+    return os.path.join(str(d), "mode_state.json")
+
+
+def _load_mode_state():
+    data = _load_json(_mode_state_path(), None)
+    if isinstance(data, dict):
+        return data.get("mode") or data.get("name")
+    if isinstance(data, str):
+        return data
+    return None
+
+
+def _save_mode_state(mode) -> None:
+    _save_json(_mode_state_path(), {"mode": str(mode)})
+
+
+def set_mode(mode, speaker=None, announce: bool = True) -> str:
+    """切换在线/混合/离线模式。"""
+    mode = str(mode or "").strip().lower()
+    aliases = {"online": "online", "hybrid": "hybrid", "offline": "offline",
+               "在线": "online", "混合": "hybrid", "离线": "offline",
+               "在线模式": "online", "混合模式": "hybrid", "离线模式": "offline"}
+    mode = aliases.get(mode, mode)
+    if mode not in MODE_LABEL:
+        return f"未知模式：{mode}"
+    MODE["name"] = mode
+    if speaker is not None:
+        try:
+            if mode == "online":
+                restore_saved_voice(speaker)
+            elif mode in ("hybrid", "offline"):
+                speaker.set_voice("huihui")
+        except Exception:  # noqa: BLE001
+            pass
+    _save_mode_state(mode)
+    try:
+        log_event("mode_switch", mode=mode)
+    except Exception:  # noqa: BLE001
+        pass
+    if announce and speaker is not None:
+        try:
+            say_local(speaker, f"已切换到{MODE_LABEL[mode]}", tts=True)
+        except Exception:  # noqa: BLE001
+            pass
+    return f"已切换到{MODE_LABEL[mode]}"
+
+
+def restore_mode_state(speaker=None):
+    """启动时恢复上次保存的模式。"""
+    saved = _load_mode_state()
+    saved = str(saved or "").strip().lower()
+    if saved in MODE_LABEL and saved != MODE["name"]:
+        set_mode(saved, speaker=speaker, announce=False)
+    return MODE["name"]
+
+
+def set_strict_privacy(on: bool, speaker=None, announce: bool = True) -> str:
+    """严格隐私模式：离线模型 + 本地 TTS + 私密模式 + 云工具阻断。"""
+    on = bool(on)
+    STRICT_PRIVACY["on"] = on
+    if on:
+        STRICT_PRIVACY["prev_mode"] = MODE["name"]
+        set_mode("offline", speaker=speaker, announce=False)
+        if speaker is not None:
+            try:
+                speaker.set_voice("local")
+            except Exception:  # noqa: BLE001
+                pass
+        set_private(True)
+    else:
+        set_private(False)
+        prev = str(STRICT_PRIVACY.get("prev_mode") or "online").strip().lower()
+        if prev in MODE_LABEL and prev != "offline":
+            set_mode(prev, speaker=speaker, announce=False)
+    with BUS_LOCK:
+        BUS["strict_privacy"] = STRICT_PRIVACY["on"]
+    try:
+        log_event("strict_privacy", on=STRICT_PRIVACY["on"])
+    except Exception:  # noqa: BLE001
+        pass
+    msg = ("已开启严格隐私模式：本地模型、本地语音、不留痕，云端工具已阻断。"
+           if on else "已关闭严格隐私模式。")
+    if announce and speaker is not None:
+        try:
+            say_local(speaker, msg, tts=True)
+        except Exception:  # noqa: BLE001
+            pass
+    return msg
+
+
+def _local_tts_available() -> bool:
+    if shutil.which("espeak-ng"):
+        return True
+    if shutil.which("piper") and os.environ.get("PIPER_MODEL", "").strip():
+        return True
+    return False
+
+
+def local_tts_available() -> bool:
+    return _local_tts_available()
+
+
 def _allowed_recipients() -> list[str]:
     raw = os.environ.get("OS1_ALLOWED_RECIPIENTS", "")
     return [x.strip() for x in raw.split(",") if x.strip()]
@@ -11767,6 +11968,11 @@ def bus_snapshot() -> dict:
         canvas = None
     asr_ok = _asr_online()
     edge_ok = _edge_tts_available()
+    try:
+        from web_ui_patch import web_patch_status as _wps
+        _web_patch = _wps(OS1_DIST)
+    except Exception:  # noqa: BLE001
+        _web_patch = {"missing": [], "checked": False}
     tesseract_ok = bool(os.environ.get("TESSERACTED_API_KEY"))
     connectors = [
         {"slug": "files", "label": "本机文件", "policy": "read_only",
@@ -11823,6 +12029,8 @@ def bus_snapshot() -> dict:
         "visiblePhrases": [],
         "private": PRIVATE["on"],
         "full_access": FULL_ACCESS["on"],
+        "strict_privacy": STRICT_PRIVACY["on"],
+        "web_patch": _web_patch,
         "vocabulary": {"count": len(vocab_terms()),
                         "terms": vocab_terms()[:20]},
     }
@@ -11947,11 +12155,17 @@ def local_state_payload() -> dict:
         st = str(UI_STATE.get("status") or "idle")
         if st not in ("idle", "listening", "thinking", "speaking"):
             st = "idle"
+        try:
+            from web_ui_patch import web_patch_status as _wps
+            _wp = _wps(OS1_DIST)
+        except Exception:  # noqa: BLE001
+            _wp = {"missing": [], "checked": False}
         return {
             "agent_state": st,
             "agent_line": UI_STATE.get("agent_line", ""),
             "user_line": UI_STATE.get("user_line", ""),
             "chips": ["开始说话"],
+            "web_patch": _wp,
         }
 
 
@@ -12187,6 +12401,12 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
         _patched = ensure_web_ui_patched(OS1_DIST)
         if _patched:
             print(f"[UI] 已应用前端语音打断补丁: {_patched}", flush=True)
+        try:
+            from web_ui_patch import WEB_PATCH_MISSING
+            if WEB_PATCH_MISSING:
+                print(f"[UI] 页面补丁未命中: {WEB_PATCH_MISSING}", flush=True)
+        except Exception:  # noqa: BLE001
+            pass
     except Exception as _exc:  # noqa: BLE001
         print(f"[UI] 前端补丁失败: {_exc}", flush=True)
 
