@@ -18,8 +18,11 @@ Fixes:
 4. ``listening`` takes priority over background ``working``, so recording
    shows the listening ring while background jobs keep running.
 5. Text/browser replies notify ``/os1/local/playback_done`` only after audio
-   playback finishes.  The ``speechSynthesis`` fallback waits for
-   ``utterance.onend`` with a length-based timeout.
+   playback finishes.  When the server returns no audio, stay silent: do not
+   use the browser ``speechSynthesis`` fallback (its Chinese voice reads
+   nonsense on Linux).
+6. Local state ``idle`` shows ``待命`` with a dim ring, and ``listening`` draws
+   a spinning ring, so it is clear when the app is waiting for speech.
 """
 from __future__ import annotations
 
@@ -133,37 +136,89 @@ def _patch_playback_done(text: str) -> tuple[str, bool]:
     return text, changed
 
 
-def _patch_speech_fallback(text: str) -> tuple[str, bool]:
-    """语音合成回退要等 utterance.onend 或超时后再继续，避免提前补播。"""
+def _patch_listening_ring(text: str) -> tuple[str, bool]:
+    """待命与聆听区分开，聆听时画转圈的圆环。"""
     changed = False
-    old_main = ("else if(e.reply){speechSynthesis.cancel();"
-                "let t=new SpeechSynthesisUtterance(e.reply);"
-                "t.lang=`zh-CN`,speechSynthesis.speak(t)}")
-    new_main = ("else if(e.reply){speechSynthesis.cancel();"
-                "let t=new SpeechSynthesisUtterance(e.reply);t.lang=`zh-CN`;"
-                "await new Promise(r=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),r())},"
-                "o=setTimeout(a,Math.min(6e4,Math.max(4e3,e.reply.length*300+2e3)));"
-                "t.onend=a,t.onerror=a;"
-                "try{speechSynthesis.speak(t)}catch{a()}})}")
-    if old_main in text:
-        text = text.replace(old_main, new_main, 1)
+    new_ol = (
+        "function ol(e,t,n){return t===`asleep`?`asleep`:"
+        "e===`speaking`?`speaking`:e===`thinking`?`thinking`:"
+        "e===`listening`?`listening`:"
+        "e===`idle`?(n.some(e=>e.status===`running`)?`working`:`idle`):"
+        "n.some(e=>e.status===`running`)?`working`:`listening`}")
+    m = re.search(r"function ol\(e,t,n\)\{return [^}]*\}", text)
+    if m and m.group(0) != new_ol:
+        text = text[:m.start()] + new_ol + text[m.end():]
         changed = True
-    old_panel = ("n.audio_b64)new Audio(`data:${n.mime||`audio/mpeg`};base64,"
-                 "${n.audio_b64}`).play().catch(()=>void 0);"
-                 "else if(n.reply){let e=new SpeechSynthesisUtterance(n.reply);"
-                 "e.lang=`zh-CN`,speechSynthesis.speak(e)}")
-    new_panel = ("n.audio_b64){let e=new Audio(`data:${n.mime||`audio/mpeg`};base64,"
-                 "${n.audio_b64}`);await new Promise(t=>{e.onended=t,e.onerror=t,"
-                 "e.play().catch(t)})}else if(n.reply){let e=new "
-                 "SpeechSynthesisUtterance(n.reply);e.lang=`zh-CN`;"
-                 "await new Promise(t=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),t())},"
-                 "o=setTimeout(a,Math.min(6e4,Math.max(4e3,n.reply.length*300+2e3)));"
-                 "e.onend=a,e.onerror=a;"
-                 "try{speechSynthesis.speak(e)}catch{a()}})}"
+    old_label = "let s={asleep:`休眠`,listening:`聆听中`"
+    new_label = "let s={idle:`待命`,asleep:`休眠`,listening:`聆听中`"
+    if old_label in text:
+        text = text.replace(old_label, new_label, 1)
+        changed = True
+    old_dim = "let e=(1-d)*(n===`asleep`?.35:1)"
+    new_dim = "let e=(1-d)*(n===`asleep`||n===`idle`?.35:1)"
+    if old_dim in text:
+        text = text.replace(old_dim, new_dim, 1)
+        changed = True
+    old_width = "lineWidth=n===`asleep`?1.2:2.4"
+    new_width = "lineWidth=n===`asleep`||n===`idle`?1.2:2.4"
+    if old_width in text:
+        text = text.replace(old_width, new_width, 1)
+        changed = True
+    old_arc = ("n===`working`){let e=m*2.2;"
+               "t.arc(r,o,a,e,e+Math.PI*1.55)}"
+               "else t.arc(r,o,a,0,Math.PI*2)")
+    new_arc = ("(n===`working`||n===`listening`)){let e=m*2.2;"
+               "t.arc(r,o,a,e,e+Math.PI*1.55)}"
+               "else t.arc(r,o,a,0,Math.PI*2)")
+    if old_arc in text:
+        text = text.replace(old_arc, new_arc, 1)
+        changed = True
+    return text, changed
+
+
+def _patch_speech_fallback(text: str) -> tuple[str, bool]:
+    """无音频时保持静音，不再用浏览器 speechSynthesis 乱读。"""
+    changed = False
+    main_new = "else if(e.reply){speechSynthesis.cancel()}"
+    main_old = [
+        "else if(e.reply){speechSynthesis.cancel();"
+        "let t=new SpeechSynthesisUtterance(e.reply);t.lang=`zh-CN`;"
+        "await new Promise(r=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),r())},"
+        "o=setTimeout(a,Math.min(6e4,Math.max(4e3,e.reply.length*300+2e3)));"
+        "t.onend=a,t.onerror=a;"
+        "try{speechSynthesis.speak(t)}catch{a()}})}",
+        "else if(e.reply){speechSynthesis.cancel();"
+        "let t=new SpeechSynthesisUtterance(e.reply);"
+        "t.lang=`zh-CN`,speechSynthesis.speak(t)}",
+    ]
+    for old_main in main_old:
+        if old_main in text:
+            text = text.replace(old_main, main_new, 1)
+            changed = True
+            break
+    audio_part = ("n.audio_b64){let e=new Audio(`data:${n.mime||`audio/mpeg`};base64,"
+                  "${n.audio_b64}`);await new Promise(t=>{e.onended=t,e.onerror=t,"
+                  "e.play().catch(t)})}")
+    panel_new = (audio_part + "else if(n.reply){}"
                  "fetch(`/os1/local/playback_done`,{method:`POST`}).catch(()=>void 0);")
-    if old_panel in text:
-        text = text.replace(old_panel, new_panel, 1)
-        changed = True
+    panel_old = [
+        audio_part + "else if(n.reply){let e=new "
+        "SpeechSynthesisUtterance(n.reply);e.lang=`zh-CN`;"
+        "await new Promise(t=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),t())},"
+        "o=setTimeout(a,Math.min(6e4,Math.max(4e3,n.reply.length*300+2e3)));"
+        "e.onend=a,e.onerror=a;"
+        "try{speechSynthesis.speak(e)}catch{a()}})}"
+        "fetch(`/os1/local/playback_done`,{method:`POST`}).catch(()=>void 0);",
+        "n.audio_b64)new Audio(`data:${n.mime||`audio/mpeg`};base64,"
+        "${n.audio_b64}`).play().catch(()=>void 0);"
+        "else if(n.reply){let e=new SpeechSynthesisUtterance(n.reply);"
+        "e.lang=`zh-CN`,speechSynthesis.speak(e)}",
+    ]
+    for old_panel in panel_old:
+        if old_panel in text:
+            text = text.replace(old_panel, panel_new, 1)
+            changed = True
+            break
     return text, changed
 
 
@@ -175,6 +230,7 @@ def patch_bundle(path: str) -> bool:
     text, changed2 = _patch_chip_wait(text)
     text, changed3 = _patch_state_poll_busy(text)
     text, changed4 = _patch_ring_order(text)
+    text, changed7 = _patch_listening_ring(text)
     text, changed5 = _patch_playback_done(text)
     text, changed6 = _patch_speech_fallback(text)
     if text == original:
@@ -184,7 +240,7 @@ def patch_bundle(path: str) -> bool:
         fh.write(text)
     os.replace(tmp, path)
     return bool(changed1 or changed2 or changed3 or changed4 or changed5
-                or changed6)
+                or changed6 or changed7)
 
 
 def ensure_web_ui_patched(dist_dir: str) -> list[str]:

@@ -20,7 +20,13 @@ def _bundle() -> str:
         "i=async()=>{if(!c.current)try{let e=await fetch(`${r}/os1/local/state`);"
         "s.current=i.agent_state??`listening`,n(e=>({...e,agentState:i.agent_state}))}catch{}},"
         "function ol(e,t,n){return t===`asleep`?`asleep`:e===`speaking`?`speaking`:"
-        "e===`thinking`?`thinking`:n.some(e=>e.status===`running`)?`working`:`listening`}"
+        "e===`thinking`?`thinking`:n.some(e=>e.status===`running`)?`working`:`listening`},"
+        "let s={asleep:`休眠`,listening:`聆听中`}[r],"
+        "q=(()=>{let e=(1-d)*(n===`asleep`?.35:1),"
+        "i=n===`listening`?1+u*.12:1,w=n===`asleep`?1.2:2.4;"
+        "t.lineWidth=n===`asleep`?1.2:2.4;"
+        "if(t.beginPath(),n===`working`){let e=m*2.2;"
+        "t.arc(r,o,a,e,e+Math.PI*1.55)}else t.arc(r,o,a,0,Math.PI*2)})()"
     )
 
 
@@ -35,11 +41,14 @@ def test_patch_bundle_and_idempotent(tmp_path):
     assert "i<50&&c.current" in text
     assert "u.current?.()" not in text
     assert "if(!c.current||s.current!==`speaking`)" in text
-    assert "e===`listening`?`listening`:n.some" in text
+    assert "e===`listening`?`listening`:e===`idle`?" in text
+    assert "e===`idle`?(n.some(e=>e.status===`running`)?`working`:`idle`)" in text
+    assert "idle:`待命`" in text
+    assert "(n===`working`||n===`listening`)){" in text
     assert p.ensure_web_ui_patched(str(tmp_path)) == []
 
 
-def test_patch_speech_fallback_waits_for_onend(tmp_path):
+def test_patch_speech_fallback_stays_silent(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
     path = assets / "index-abc123.js"
@@ -53,7 +62,26 @@ def test_patch_speech_fallback_waits_for_onend(tmp_path):
         encoding="utf-8")
     assert p.ensure_web_ui_patched(str(tmp_path)) == ["index-abc123.js"]
     text = path.read_text(encoding="utf-8")
-    assert text.count("t.onend=a,t.onerror=a") == 1
-    assert text.count("e.onend=a,e.onerror=a") == 1
+    assert "speechSynthesis.speak" not in text
+    assert "else if(e.reply){speechSynthesis.cancel()}" in text
     assert "/os1/local/playback_done" in text
+    assert p.ensure_web_ui_patched(str(tmp_path)) == []
+
+
+def test_patch_speech_fallback_removes_previous_await_patch(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    path = assets / "index-abc123.js"
+    path.write_text(
+        "S=async e=>{else if(e.reply){speechSynthesis.cancel();"
+        "let t=new SpeechSynthesisUtterance(e.reply);t.lang=`zh-CN`;"
+        "await new Promise(r=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),r())},"
+        "o=setTimeout(a,Math.min(6e4,Math.max(4e3,e.reply.length*300+2e3)));"
+        "t.onend=a,t.onerror=a;"
+        "try{speechSynthesis.speak(t)}catch{a()}})}}",
+        encoding="utf-8")
+    assert p.ensure_web_ui_patched(str(tmp_path)) == ["index-abc123.js"]
+    text = path.read_text(encoding="utf-8")
+    assert "speechSynthesis.speak" not in text
+    assert "else if(e.reply){speechSynthesis.cancel()}" in text
     assert p.ensure_web_ui_patched(str(tmp_path)) == []

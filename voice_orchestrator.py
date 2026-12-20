@@ -9180,28 +9180,63 @@ class Speaker:
             except OSError:
                 pass
 
-    def _edge(self, text: str) -> None:
-        tmp = os.path.join(RUN_DIR, "tts_edge.mp3")
-        txt = os.path.join(RUN_DIR, "tts_edge.txt")
+    def _edge_voice_id(self) -> str:
+        """Edge 回退音色：非 Edge 音色（如百炼 ID）用默认晓晓。"""
+        vid = str(self.voice_id or "")
+        return vid if vid.lower().endswith("neural") else EDGE_VOICES["xiaoxiao"]
+
+    @staticmethod
+    def _edge_python() -> str:
+        """找能跑 edge_tts 的解释器；Linux 下用当前 Python（venv 已装）。"""
+        env = os.environ.get("EDGE_TTS_PYTHON", "").strip()
+        if env:
+            return env
+        if os.path.exists(SYS_PY):
+            return SYS_PY
+        return sys.executable or "python3"
+
+    def _edge_bytes(self, text: str) -> tuple[bytes, str]:
+        """用 Edge 神经语音合成一段 MP3，返回 (音频字节, MIME)。"""
         os.makedirs(RUN_DIR, exist_ok=True)
+        tmp = os.path.join(
+            RUN_DIR,
+            f"tts_edge_{os.getpid()}_{threading.get_ident()}_"
+            f"{int(time.time() * 1000)}.mp3")
+        txt = tmp[:-4] + ".txt"
         with open(txt, "w", encoding="utf-8") as fh:
             fh.write(text)
         try:
             out = subprocess.run(
-                [SYS_PY, "-m", "edge_tts", "--voice", self.voice_id,
-                 f"--rate={self.rate}", f"--volume=+0%", "--file", txt,
+                [self._edge_python(), "-m", "edge_tts",
+                 "--voice", self._edge_voice_id(),
+                 f"--rate={self.rate}", "--volume=+0%", "--file", txt,
                  "--write-media", tmp],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=120)
             if out.returncode != 0 or not os.path.exists(tmp):
                 raise RuntimeError((out.stderr or out.stdout or "")[-300:])
-            self._play(tmp)
+            with open(tmp, "rb") as fh:
+                return fh.read(), "audio/mpeg"
         finally:
             for p in (tmp, txt):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
+
+    def _edge(self, text: str) -> None:
+        data, _mime = self._edge_bytes(text)
+        tmp = os.path.join(RUN_DIR, "tts_edge.mp3")
+        os.makedirs(RUN_DIR, exist_ok=True)
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        try:
+            self._play(tmp)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
     def _bailian(self, text: str) -> None:
         """优先直连百炼 SSE（首包约 1~2 秒），失败再退回 bl CLI。"""
@@ -9527,34 +9562,23 @@ class Speaker:
                     raise RuntimeError((out.stderr or out.stdout or "")[-300:])
                 with open(tmp, "rb") as fh:
                     return fh.read(), "audio/mpeg"
+            except Exception as exc:  # noqa: BLE001
+                print(f"[TTS 百炼 bl 回退失败，改用 Edge] {str(exc)[:160]}")
             finally:
                 for p in (tmp, txt):
                     try:
                         os.remove(p)
                     except OSError:
                         pass
-        if self.engine == "edge":
-            tmp = os.path.join(RUN_DIR, "tts_remote_edge.mp3")
-            txt = os.path.join(RUN_DIR, "tts_remote_edge.txt")
-            with open(txt, "w", encoding="utf-8") as fh:
-                fh.write(text)
             try:
-                out = subprocess.run(
-                    [SYS_PY, "-m", "edge_tts", "--voice", self.voice_id,
-                     f"--rate={self.rate}", "--volume=+0%", "--file", txt,
-                     "--write-media", tmp],
-                    capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=120)
-                if out.returncode != 0 or not os.path.exists(tmp):
-                    raise RuntimeError((out.stderr or out.stdout or "")[-300:])
-                with open(tmp, "rb") as fh:
-                    return fh.read(), "audio/mpeg"
-            finally:
-                for p in (tmp, txt):
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
+                data, mime = self._edge_bytes(text)
+                log_event("tts_synth_fallback", chars=len(text),
+                          bytes=len(data), engine="edge")
+                return data, mime
+            except Exception as exc:  # noqa: BLE001
+                print(f"[TTS 百炼/Edge 合成均失败，本轮静音] {str(exc)[:160]}")
+        if self.engine == "edge":
+            return self._edge_bytes(text)
         raise RuntimeError(f"音色 {self.engine} 不支持远程合成")
 
     @staticmethod
@@ -13193,7 +13217,7 @@ def voice_turn_reply(speaker: Speaker, brain, messages, text: str,
     try:
         audio, mime = speaker.synth_bytes(reply)
     except Exception as exc:  # noqa: BLE001
-        print(f"[远程 TTS 失败，浏览器将本地朗读] {str(exc)[-160:]}", flush=True)
+        print(f"[远程 TTS 失败，本轮保持静音] {str(exc)[-160:]}", flush=True)
     log_event("browser_turn", text=text, reply=reply,
               audio_bytes=len(audio))
     return {"text": text, "reply": reply,
@@ -13392,7 +13416,7 @@ def text_turn(a, speaker: Speaker, brain, messages, text: str) -> dict:
         try:
             audio, mime = speaker.synth_bytes(reply)
         except Exception as exc:  # noqa: BLE001
-            print(f"[远程 TTS 失败，浏览器将本地朗读] {str(exc)[-160:]}", flush=True)
+            print(f"[远程 TTS 失败，本轮保持静音] {str(exc)[-160:]}", flush=True)
         log_event("text_turn", text=text, reply=reply, audio_bytes=len(audio))
         return {"text": text, "reply": reply,
                 "audio_b64": base64.b64encode(audio).decode() if audio else "",

@@ -329,6 +329,35 @@ def test_import_with_nonempty_process_registry(tmp_path):
     assert not (run_dir / "process_registry.json").exists()
 
 
+def test_synth_bytes_falls_back_to_edge_when_bailian_fails(monkeypatch):
+    spk = vo.Speaker("bailian:longanlingxi_v3.1", rate="-4%")
+
+    def fail(_text):
+        raise RuntimeError("FreeTierOnly 403")
+
+    monkeypatch.setattr(spk, "_bailian_sse_events", fail)
+    monkeypatch.setattr(spk, "_bl_cmd", lambda _args: ["bl.cmd"])
+    monkeypatch.setattr(spk, "_edge_bytes",
+                        lambda text: (b"ID3fake", "audio/mpeg"))
+    data, mime = spk.synth_bytes("你好")
+    assert data == b"ID3fake"
+    assert mime == "audio/mpeg"
+
+
+def test_synth_bytes_returns_nothing_when_all_tts_fails(monkeypatch):
+    spk = vo.Speaker("bailian:longanlingxi_v3.1", rate="-4%")
+
+    def fail(_text):
+        raise RuntimeError("FreeTierOnly 403")
+
+    monkeypatch.setattr(spk, "_bailian_sse_events", fail)
+    monkeypatch.setattr(spk, "_bl_cmd", lambda _args: ["bl.cmd"])
+    monkeypatch.setattr(spk, "_edge_bytes", fail)
+    import pytest
+    with pytest.raises(RuntimeError):
+        spk.synth_bytes("你好")
+
+
 def test_local_state_payload_preserves_agent_states(monkeypatch):
     monkeypatch.setattr(vo, "UI_STATE", {
         "status": "idle", "history": [], "agent_line": "你好", "user_line": ""})
