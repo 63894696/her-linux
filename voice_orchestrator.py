@@ -4231,7 +4231,8 @@ def t_computer_screenshot(grid: bool = False) -> str:
     return f"截图已保存：{path}"
 
 
-def prepare_cua_click(x=None, y=None, window="", element="", cell=""):
+def prepare_cua_click(x: int = None, y: int = None, window: str = "",
+                      element: str = "", cell: str = ""):
     element = str(element).strip() if element else ""
     window = str(window).strip() if window else ""
     cell = str(cell).strip() if cell else ""
@@ -4316,7 +4317,8 @@ def prepare_cua_type(text, window="", element="", replace=False):
     return "已准备输入操作，等待用户确认。请让用户确认执行，不要说已经完成。"
 
 
-def t_computer_click(x=None, y=None, window="", element="", cell=""):
+def t_computer_click(x: int = None, y: int = None, window: str = "",
+                     element: str = "", cell: str = ""):
     return prepare_cua_click(x, y, window, element, cell)
 
 
@@ -9121,6 +9123,43 @@ def _normalize_tool_args(tool_name: str, args: any) -> any:
     return out
 
 
+def _coerce_tool_args(tool_name: str, args: any) -> any:
+    """在调用工具前，把字符串形式的数值/布尔别名强制转换为正确类型。"""
+    if not isinstance(args, dict):
+        return args
+    runner = TOOL_RUNNERS.get(str(tool_name or "").strip())
+    if runner is None:
+        return args
+    try:
+        import inspect as _inspect
+        sig = _inspect.signature(runner)
+    except (TypeError, ValueError):
+        return args
+    out = dict(args)
+    for pname, param in sig.parameters.items():
+        if pname not in out:
+            continue
+        ann = param.annotation
+        ann_name = ann if isinstance(ann, str) else getattr(ann, "__name__", str(ann))
+        val = out[pname]
+        if ann_name == "int" and isinstance(val, str):
+            try:
+                out[pname] = int(val.strip())
+            except (TypeError, ValueError):
+                pass
+        elif ann_name == "float" and isinstance(val, str):
+            try:
+                out[pname] = float(val.strip())
+            except (TypeError, ValueError):
+                pass
+        elif ann_name == "bool":
+            if isinstance(val, str):
+                out[pname] = val.strip().lower() in ("true", "1", "yes", "on")
+            elif isinstance(val, int):
+                out[pname] = bool(val)
+    return out
+
+
 def t_call_tool(name: str, args: any = None) -> str:
     """通过统一入口调用任意已注册工具，避免工具数量超限。"""
     tool_name = str(name or "").strip()
@@ -9137,6 +9176,7 @@ def t_call_tool(name: str, args: any = None) -> str:
     if not isinstance(args, dict):
         return "args 必须是 JSON 对象"
     args = _normalize_tool_args(tool_name, args)
+    args = _coerce_tool_args(tool_name, args)
     if MODE["name"] == "offline" and tool_name in CLOUD_TOOLS:
         return f"离线模式已开启，{tool_name} 需要联网，已跳过"
     try:

@@ -49,3 +49,36 @@ def test_run_command_blocks_rm():
 
 def test_delete_file_requires_confirm():
     assert vo.t_delete_file("/tmp/does-not-matter", confirm=False) == "需要 confirm=true 才能删除"
+
+
+def test_cell_to_xy_basic():
+    assert vo._cell_to_xy("A1", 1920, 1080) == (50, 50)
+    assert vo._cell_to_xy("B3", 1920, 1080) == (150, 250)
+
+
+def test_cell_to_xy_invalid():
+    assert vo._cell_to_xy("", 1920, 1080) is None
+    assert vo._cell_to_xy("1A", 1920, 1080) is None
+
+
+def test_coerce_tool_args_converts_strings():
+    out = vo._coerce_tool_args("computer_click", {"x": "5", "y": "6"})
+    assert out["x"] == 5 and out["y"] == 6
+    out2 = vo._coerce_tool_args("computer_screenshot", {"grid": "true"})
+    assert out2["grid"] is True
+
+
+def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
+    monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
+    ui = tmp_path / "ui"
+    user = tmp_path / "ui_user"
+    ui.mkdir()
+    user.mkdir()
+    (ui / "memory.json").write_text(json.dumps([{"id": "m1", "summary": "old"}]))
+    (user / "memory.json").write_text(
+        json.dumps([{"id": "m2", "summary": "new"}]))
+    (user / "note.txt").write_text("hello")
+    vo._migrate_ui_user_to_ui()
+    merged = json.loads((ui / "memory.json").read_text())
+    assert {m["id"] for m in merged} == {"m1", "m2"}
+    assert (ui / "note.txt").read_text() == "hello"
