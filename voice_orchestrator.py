@@ -172,7 +172,7 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    不能写系统或程序目录；写完用一句话告诉用户保存路径。不要用 run_command 写文件。
 3. vps_exec 用于远程 Linux VPS（root@100.96.123.58:49108,Ubuntu,主机名 C20260514081740）;
    问服务器/VPS/远程主机时用它,问这台 Linux 本机时才用 run_command。回答时说清是哪台机器。
-4. 用户说“记住…”用 remember；说“记到收件箱/提醒我”用 inbox_add；
+4. 用户说“记住…”用 remember（args: category 为 people/places/things_you_love/things_that_hurt/promises/projects，summary 为一句话事实，detail 可选）；说“记到收件箱/提醒我”用 inbox_add；
    问“你记得什么/我的资料在哪/看看你的记忆”用 recall_memory（系统提示末尾也附了
    记住的条目，能直接回答，不要说没有记忆）；需要给用户看多个选项/清单时用 show_canvas。
 5. 本机电脑操作用这些工具：computer_open / computer_windows / computer_screenshot /
@@ -1175,7 +1175,7 @@ SYSTEM_HYBRID = """你是一个本地语音助手：推理在本机模型完成�
 联网工具：mail_*（邮件）、caldav_*（个人日程）、vps_exec（VPS）、
 web_search / open_url（网页搜索/打开网址）、read_image / read_video / image_generate（读图/读视频/生图）、
 her_computer_*（远端虚拟桌面）。
-本机工具：search_files / read_file / write_file / run_command / remember / recall_memory /
+本机工具：search_files / read_file / write_file / run_command / remember(category,summary,detail) / recall_memory /
 inbox_add / show_canvas / computer_*（点击与输入只生成待确认动作）/
 assistant_skill_approve / assistant_skill_reject / assistant_skill_dedupe（技能卡审核与去重）/
 assistant_profile_update（用户画像更新）。
@@ -1872,7 +1872,41 @@ def t_vps_exec(command: str) -> str:
     return text[-3000:] if text else "(无输出)"
 
 
-def t_remember(category: str, summary: str, detail: str = "") -> str:
+def t_remember(category: str = "", summary: str = "", detail: str = "",
+               **kwargs) -> str:
+    """记住用户的一件长期信息。兼容 LLM 常用的别名参数名。"""
+    # LLM 经常用 content/text/info/message 代替 summary
+    if not (summary or "").strip():
+        for key in ("content", "text", "info", "message", "fact", "value",
+                    "memory", "note"):
+            if kwargs.get(key):
+                summary = str(kwargs.get(key))
+                break
+    if not (detail or "").strip():
+        for key in ("details", "description", "extra", "note_detail"):
+            if kwargs.get(key):
+                detail = str(kwargs.get(key))
+                break
+    # 兼容 category 别名或缺失
+    if not (category or "").strip():
+        for key in ("type", "kind", "class", "cat"):
+            if kwargs.get(key):
+                category = str(kwargs.get(key))
+                break
+    # LLM 可能把所有内容塞进一个字段
+    if not (summary or "").strip() and kwargs:
+        # 取第一个字符串值作为 summary
+        for v in kwargs.values():
+            if isinstance(v, str) and v.strip():
+                summary = v
+                break
+    # category 中文/别名归一化
+    cat_map = {"人物": "people", "地点": "places", "喜欢": "things_you_love",
+               "喜欢的事": "things_you_love", "难过": "things_that_hurt",
+               "承诺": "promises", "项目": "projects", "工具": "things_you_love",
+               "tool": "things_you_love", "tools": "things_you_love"}
+    if (category or "").strip() in cat_map:
+        category = cat_map[(category or "").strip()]
     try:
         item = add_memory(category, summary, detail, source="voice")
     except Exception as exc:  # noqa: BLE001
