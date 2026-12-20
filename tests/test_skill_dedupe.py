@@ -50,3 +50,13 @@ def test_dedupe_merges_empty_tools_and_all_passed(tmp_path, monkeypatch):
     merged = a.dedupe_skills()
     assert len(a.load_skills()) == 1
     assert len(merged) >= 1
+
+def test_dedupe_does_not_group_chinese_scenarios(tmp_path, monkeypatch):
+    monkeypatch.setattr(a, "SKILLS_DIR", tmp_path / "skills")
+    monkeypatch.setattr(a, "CANDIDATES_DIR", tmp_path / "skills" / "candidates")
+    monkeypatch.setattr(a, "INDEX_FILE", tmp_path / "skills" / "index.json")
+    a._ensure_dir()
+    a.record_task_skill("失败回滚", "not_done", 1, "失败", ["step1"])
+    a.record_task_skill("清理测试", "done", 1, "ok", ["step2"])
+    a.dedupe_skills()
+    assert len(a.load_candidates()) == 2

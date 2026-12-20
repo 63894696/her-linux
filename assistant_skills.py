@@ -201,7 +201,7 @@ def _jaccard(a: list, b: list) -> float:
 
 def _write_skill(path, meta: dict, body: str) -> None:
     lines = ["---"]
-    for key in ("id", "name", "triggers", "tools", "version", "usage", "last_result", "passed"):
+    for key in ("id", "name", "scenario", "triggers", "tools", "version", "usage", "last_result", "passed"):
         if key in meta:
             val = meta[key]
             if isinstance(val, list):
@@ -253,7 +253,8 @@ def _merge_in(skill_ids: list[str], candidate: bool = False) -> str | None:
     new_id = picked[0]["id"]
     new_meta = {
         "id": new_id,
-        "name": picked[0].get("name") or new_id,
+        "name": picked[0].get("name") or picked[0].get("scenario") or new_id,
+        "scenario": picked[0].get("scenario") or picked[0].get("name") or new_id,
         "triggers": triggers,
         "tools": tools,
         "version": max((int(s.get("version", 1) or 1) for s in picked), default=1),
@@ -286,7 +287,7 @@ def _dedupe_dir(candidate: bool) -> list[str]:
     skills = loader()
     groups: dict[str, list[str]] = {}
     for s in skills:
-        key = _normalize_name(s.get("name") or s.get("scenario") or s["id"])
+        key = _normalize_name(s.get("name") or s["id"])
         groups.setdefault(key, []).append(s["id"])
     for ids in groups.values():
         if len(ids) > 1:
