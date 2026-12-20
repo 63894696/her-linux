@@ -3072,6 +3072,47 @@ _BG_LOCK = __import__("threading").RLock()
 _BG_NEXT_ID = 1
 _BG_MAX_RUNNING = 8
 _BG_MAX_ENTRIES = 100
+def _pid_alive(pid: int) -> bool:
+    import sys as _sys
+    if _sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ProcessLookupError):
+        return False
+
+
+def _pid_state(pid) -> str | None:
+    if not pid:
+        return None
+    try:
+        with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as fh:
+            data = fh.read()
+        idx = data.rfind(")")
+        fields = data[idx + 1:].split()
+        if fields:
+            return fields[0]
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _pid_running(pid) -> bool:
+    if not _pid_alive(pid):
+        return False
+    state = _pid_state(pid)
+    # Z = zombie, already finished
+    if state == "Z":
+        return False
+    return True
+
+
 _BG_REGISTRY_FILE = os.path.join(RUN_DIR, "process_registry.json")
 
 
@@ -7055,11 +7096,15 @@ def _bg_announce_process_done(key: str, info: dict, rc) -> None:
         pass
 
 
-def _her_announce(text: str, speak: bool = True) -> str:
-    """后台任务/进程结束时，把结果追加进当前对话；空闲时语音播报。"""
-    text = re.sub(r"\s+", " ", str(text or "")).strip()[:500]
-    if not text or not _UI_ACTIVE.get("on"):
-        return ""
+_HER_ANNOUNCE_LOCK = threading.Lock()
+_HER_ANNOUNCE_QUEUE: list[dict] = []
+
+
+def _her_show_announcement(item: dict) -> None:
+    """在持有 TURN_LOCK 时追加一条后台告知；有扬声器就播报。"""
+    text = str(item.get("text") or "")
+    if not text:
+        return
     try:
         append_conversation_turn("", text)
     except Exception:  # noqa: BLE001
@@ -7067,7 +7112,7 @@ def _her_announce(text: str, speak: bool = True) -> str:
     ui_set(add={"role": "assistant", "text": text})
     spoken = False
     speaker = ACTIVE_SPEAKER
-    if speak and speaker is not None and TURN_LOCK.acquire(blocking=False):
+    if item.get("speak", True) and speaker is not None:
         try:
             ui_set("speaking")
             say_local(speaker, text[:300], tts=True)
@@ -7076,9 +7121,42 @@ def _her_announce(text: str, speak: bool = True) -> str:
             pass
         finally:
             ui_set("idle")
-            TURN_LOCK.release()
     log_event("bg_announce", chars=len(text), spoken=spoken)
+
+
+def _her_flush_announcements() -> None:
+    """空闲时按先后顺序显示并播报排队中的后台告知；忙时保持排队。"""
+    while True:
+        if not TURN_LOCK.acquire(blocking=False):
+            return
+        try:
+            with _HER_ANNOUNCE_LOCK:
+                if not _HER_ANNOUNCE_QUEUE:
+                    return
+                item = _HER_ANNOUNCE_QUEUE.pop(0)
+            _her_show_announcement(item)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            TURN_LOCK.release()
+
+
+def _her_announce(text: str, speak: bool = True) -> str:
+    """后台任务/进程结束时排队告知；当前回合结束后追加显示并语音播报。"""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()[:500]
+    if not text or not _UI_ACTIVE.get("on"):
+        return ""
+    with _HER_ANNOUNCE_LOCK:
+        _HER_ANNOUNCE_QUEUE.append({"text": text, "speak": bool(speak)})
+    _her_flush_announcements()
     return text
+
+
+def _release_turn() -> None:
+    """结束当前回合：回到 idle，释放锁，再补播排队的后台告知。"""
+    ui_set("idle")
+    TURN_LOCK.release()
+    _her_flush_announcements()
 
 
 def _her_bg_status_from_result(result: str) -> tuple[str, str]:
@@ -9642,47 +9720,6 @@ def chat_status() -> int:
     return 0 if alive else 1
 
 
-def _pid_alive(pid: int) -> bool:
-    import sys as _sys
-    if _sys.platform == "win32":
-        import ctypes  # noqa: PLC0415
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return False
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return True
-    try:
-        os.kill(pid, 0)
-        return True
-    except (OSError, ProcessLookupError):
-        return False
-
-
-def _pid_state(pid) -> str | None:
-    if not pid:
-        return None
-    try:
-        with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as fh:
-            data = fh.read()
-        idx = data.rfind(")")
-        fields = data[idx + 1:].split()
-        if fields:
-            return fields[0]
-    except Exception:  # noqa: BLE001
-        return None
-    return None
-
-
-def _pid_running(pid) -> bool:
-    if not _pid_alive(pid):
-        return False
-    state = _pid_state(pid)
-    # Z = zombie, already finished
-    if state == "Z":
-        return False
-    return True
-
-
 def chat_start(args) -> int:
     pid = read_pid(CHAT_PID_FILE)
     existing = find_chat_pids()
@@ -11362,8 +11399,7 @@ def dictation_turn(a, speaker=None) -> dict:
                 "focus_restored": focused, "mode": injected.get("mode"),
                 "reason": injected.get("reason")}
     finally:
-        ui_set("idle")
-        TURN_LOCK.release()
+        _release_turn()
 
 
 def load_inbox() -> list:
@@ -12967,8 +13003,7 @@ def ptt_turn(a, speaker: Speaker, brain, messages,
         compress_conversation(messages, brain)
         return "continue"
     finally:
-        ui_set("idle")
-        TURN_LOCK.release()
+        _release_turn()
 
 
 def hands_free_loop(a, speaker: Speaker, brain, messages,
@@ -13180,13 +13215,12 @@ def browser_turn(a, speaker: Speaker, brain, messages, audio_b64: str) -> dict:
         return {"error": str(exc)[:200], "text": "", "reply": "",
                 "audio_b64": ""}
     finally:
-        ui_set("idle")
-        TURN_LOCK.release()
         for p in (src, wav):
             try:
                 os.remove(p)
             except OSError:
                 pass
+        _release_turn()
 
 
 def host_mic_turn(a, speaker: Speaker, brain, messages) -> dict:
@@ -13213,8 +13247,7 @@ def host_mic_turn(a, speaker: Speaker, brain, messages) -> dict:
         return {"error": str(exc)[:200], "text": "", "reply": "",
                 "audio_b64": ""}
     finally:
-        ui_set("idle")
-        TURN_LOCK.release()
+        _release_turn()
 
 
 def text_turn(a, speaker: Speaker, brain, messages, text: str) -> dict:
@@ -13275,8 +13308,7 @@ def text_turn(a, speaker: Speaker, brain, messages, text: str) -> dict:
         return {"error": str(exc)[:200], "text": "", "reply": "",
                 "audio_b64": ""}
     finally:
-        ui_set("idle")
-        TURN_LOCK.release()
+        _release_turn()
 
 
 def open_text_dialog(a, speaker: Speaker, brain, messages) -> None:

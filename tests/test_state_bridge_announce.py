@@ -5,6 +5,8 @@ import asyncio
 import base64
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -32,6 +34,8 @@ def _setup_announce(monkeypatch, tmp_path, *, speaker=None):
     monkeypatch.setattr(vo, "CONVERSATION_TURNS_FILE",
                         str(tmp_path / "conversation_turns.json"))
     monkeypatch.setattr(vo, "TURN_LOCK", threading.Lock())
+    monkeypatch.setattr(vo, "_HER_ANNOUNCE_LOCK", threading.Lock())
+    monkeypatch.setattr(vo, "_HER_ANNOUNCE_QUEUE", [])
     monkeypatch.setattr(vo, "ACTIVE_SPEAKER", speaker)
     monkeypatch.setattr(vo, "set_mic_muted", lambda _muted: None)
 
@@ -53,22 +57,52 @@ def test_announce_appends_ui_conversation_and_speaks_when_idle(monkeypatch, tmp_
     assert "桌面任务完成" in turns[-1]["content"]
 
 
-def test_announce_busy_records_but_does_not_speak(monkeypatch, tmp_path):
+def test_announce_busy_queues_until_turn_ends(monkeypatch, tmp_path):
     speaker = _FakeSpeaker()
     _setup_announce(monkeypatch, tmp_path, speaker=speaker)
     vo.UI_STATE["status"] = "thinking"
+    turn_file = tmp_path / "conversation_turns.json"
     vo.TURN_LOCK.acquire()
     try:
         text = vo._her_announce("后台进程 p1 已结束")
+        assert text
+        assert speaker.said == []
+        assert vo.UI_STATE["history"] == []
+        assert not turn_file.exists()
+        assert [x["text"] for x in vo._HER_ANNOUNCE_QUEUE] == [text]
     finally:
-        vo.TURN_LOCK.release()
+        vo._release_turn()
 
-    assert text
-    assert speaker.said == []
-    assert vo.UI_STATE["status"] == "thinking"
+    assert speaker.said == [text]
+    assert speaker.statuses == ["speaking"]
+    assert vo.UI_STATE["status"] == "idle"
     assert vo.UI_STATE["history"][-1]["text"] == text
-    turns = json.loads((tmp_path / "conversation_turns.json").read_text(encoding="utf-8"))
+    assert vo.UI_STATE["agent_line"] == text
+    assert vo._HER_ANNOUNCE_QUEUE == []
+    turns = json.loads(turn_file.read_text(encoding="utf-8"))
     assert turns[-1]["content"] == text
+
+
+def test_announce_queue_is_fifo_after_turn_ends(monkeypatch, tmp_path):
+    speaker = _FakeSpeaker()
+    _setup_announce(monkeypatch, tmp_path, speaker=speaker)
+    vo.UI_STATE["status"] = "speaking"
+    first = "后台进程 p1 已结束"
+    second = "桌面任务完成：整理文件"
+    vo.TURN_LOCK.acquire()
+    try:
+        vo._her_announce(first)
+        vo._her_announce(second)
+        assert speaker.said == []
+        assert vo.UI_STATE["history"] == []
+    finally:
+        vo._release_turn()
+
+    assert speaker.said == [first, second]
+    assert [m["text"] for m in vo.UI_STATE["history"]] == [first, second]
+    assert vo.UI_STATE["status"] == "idle"
+    turns = json.loads((tmp_path / "conversation_turns.json").read_text(encoding="utf-8"))
+    assert [t["content"] for t in turns] == [first, second]
 
 
 def test_background_task_announces_and_reports_running_work(monkeypatch, tmp_path):
@@ -151,6 +185,32 @@ def test_background_process_reader_calls_completion_callback(monkeypatch):
                         pass
             vo._BG_PROCS.clear()
             vo._bg_persist_locked()
+
+
+def test_import_with_nonempty_process_registry(tmp_path):
+    source = os.path.dirname(os.path.abspath(vo.__file__))
+    trae = tmp_path / "agents" / "trae"
+    run_dir = trae / "runs" / "voice"
+    run_dir.mkdir(parents=True)
+    shutil.copyfile(os.path.join(source, "voice_orchestrator.py"),
+                    trae / "voice_orchestrator.py")
+    cache = trae / "__pycache__"
+    cache.mkdir()
+    (cache / "voice_orchestrator.cpython-313.pyc").write_bytes(b"bad")
+    reg = [{"key": "p1", "pid": 99999999, "pid_start": "1",
+            "command": "sleep 1"}]
+    (run_dir / "process_registry.json").write_text(
+        json.dumps(reg), encoding="utf-8")
+    env = os.environ.copy()
+    env.pop("HER_KEEP_PROCESSES", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(trae), source])
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import voice_orchestrator as v; print(v._pid_running(99999999))"],
+        cwd=str(trae), env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert "False" in proc.stdout
+    assert not (run_dir / "process_registry.json").exists()
 
 
 def test_local_state_payload_preserves_agent_states(monkeypatch):
