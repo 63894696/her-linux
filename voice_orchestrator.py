@@ -1875,27 +1875,16 @@ def t_vps_exec(command: str) -> str:
 def t_remember(category: str = "", summary: str = "", detail: str = "",
                **kwargs) -> str:
     """记住用户的一件长期信息。兼容 LLM 常用的别名参数名。"""
-    # LLM 经常用 content/text/info/message 代替 summary
-    if not (summary or "").strip():
-        for key in ("content", "text", "info", "message", "fact", "value",
-                    "memory", "note"):
-            if kwargs.get(key):
-                summary = str(kwargs.get(key))
-                break
-    if not (detail or "").strip():
-        for key in ("details", "description", "extra", "note_detail"):
-            if kwargs.get(key):
-                detail = str(kwargs.get(key))
-                break
-    # 兼容 category 别名或缺失
-    if not (category or "").strip():
-        for key in ("type", "kind", "class", "cat"):
-            if kwargs.get(key):
-                category = str(kwargs.get(key))
-                break
+    merged = {"category": category, "summary": summary, "detail": detail}
+    merged.update(kwargs or {})
+    merged = _normalize_tool_args("remember", merged)
+    category = str(merged.get("category") or "")
+    summary = str(merged.get("summary") or "")
+    detail = str(merged.get("detail") or "")
+    kwargs = {k: v for k, v in merged.items()
+              if k not in ("category", "summary", "detail")}
     # LLM 可能把所有内容塞进一个字段
     if not (summary or "").strip() and kwargs:
-        # 取第一个字符串值作为 summary
         for v in kwargs.values():
             if isinstance(v, str) and v.strip():
                 summary = v
@@ -11125,6 +11114,55 @@ def _save_json(path: str, data) -> None:
     os.replace(tmp, path)
 
 
+def _migrate_ui_user_to_ui() -> None:
+    """启动时把 ui_user 中的数据合并/复制到 ui，避免权限回退造成数据分裂。"""
+    import json as _json
+    import shutil as _shutil
+    ui_dir = os.path.join(RUN_DIR, "ui")
+    user_dir = os.path.join(RUN_DIR, "ui_user")
+    if not os.path.isdir(user_dir):
+        return
+    os.makedirs(ui_dir, exist_ok=True)
+    # 合并记忆，避免覆盖
+    ui_mem = os.path.join(ui_dir, "memory.json")
+    user_mem = os.path.join(user_dir, "memory.json")
+    if os.path.isfile(user_mem):
+        try:
+            ui_items = _json.load(open(ui_mem, encoding="utf-8")) if os.path.isfile(ui_mem) else []
+            user_items = _json.load(open(user_mem, encoding="utf-8"))
+            if not isinstance(ui_items, list):
+                ui_items = []
+            if not isinstance(user_items, list):
+                user_items = []
+            ids = {m.get("id") for m in ui_items}
+            for m in user_items:
+                if m.get("id") not in ids:
+                    ui_items.append(m)
+                    ids.add(m.get("id"))
+            with open(ui_mem, "w", encoding="utf-8") as fh:
+                _json.dump(ui_items, fh, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+    # 复制其它文件（仅当目标缺失或源更新）
+    for name in os.listdir(user_dir):
+        src = os.path.join(user_dir, name)
+        dst = os.path.join(ui_dir, name)
+        if name == "memory.json":
+            continue
+        if os.path.isfile(src):
+            if (not os.path.exists(dst)
+                    or os.path.getmtime(src) > os.path.getmtime(dst)):
+                try:
+                    _shutil.copy2(src, dst)
+                except Exception:
+                    pass
+        elif os.path.isdir(src) and not os.path.exists(dst):
+            try:
+                _shutil.copytree(src, dst)
+            except Exception:
+                pass
+
+
 def load_memories() -> list:
     items = _load_json(MEMORY_FILE, [])
     return items if isinstance(items, list) else []
@@ -14402,6 +14440,7 @@ def main() -> int:
     if getattr(a, "offline_model", ""):
         os.environ["OFFLINE_MODEL"] = a.offline_model
     speaker = Speaker(a.voice, a.rate, a.volume)
+    _migrate_ui_user_to_ui()
     learn_vocab_from_memories()  # 启动时把记忆台账里的人名/产品名载入词表
     if a.say:
         print(f"试听 {speaker.describe()}")
