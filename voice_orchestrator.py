@@ -81,7 +81,7 @@ HER_VNC_HOST = "100.96.123.58"
 HER_VNC_SSH_PORT = 49108
 HER_VNC_RFB_PORT = 5900
 HER_VNC_PASSWORD_FILE = os.path.join(RUN_DIR, "her_vnc_password.txt")
-VOICE_SETTING_FILE = os.path.join(RUN_DIR, "ui", "voice.json")
+LEGACY_VOICE_SETTING_FILE = os.path.join(RUN_DIR, "ui", "voice.json")
 ASR_PID_FILE = os.path.join(RUN_DIR, "asr_daemon.pid")
 CHAT_PID_FILE = os.path.join(RUN_DIR, "chat.pid")
 EVENT_LOG = os.path.join(RUN_DIR, "events.jsonl")
@@ -134,12 +134,29 @@ BAILIAN_VOICES = {
     "longanyang_v3.1": "龙安洋·阳光大男孩",
     "loongbella_v3.1": "Bella·知性·中英文",
 }
-# 原版 Voice 页三个预设 -> 百炼实际音色（不改界面，只改映射）
+# 原版 Voice 页三个预设 -> 当前实际使用的 Edge 神经语音
 VOICE_PRESETS = {
-    "voice_1_warm": {"voiceId": "longanlingxi_v3.1", "rate": "-4%"},
-    "voice_2_bright": {"voiceId": "longanhuan_v3.1", "rate": "+5%"},
-    "voice_male": {"voiceId": "anmingyuan_v3.1", "rate": "-3%"},
+    "voice_1_warm": {"voiceId": "zh-CN-XiaoxiaoNeural", "rate": "-4%"},
+    "voice_2_bright": {"voiceId": "zh-CN-XiaoyiNeural", "rate": "+5%"},
+    "voice_male": {"voiceId": "zh-CN-YunxiNeural", "rate": "-3%"},
 }
+VOICE_UI = {"speed": 1.0, "temperature": 0.7}
+
+
+def _voice_key_for_id(voice_id: str) -> str:
+    """把音色 ID（含旧百炼 ID）映射回页面预设 key。"""
+    for key, preset in VOICE_PRESETS.items():
+        if preset["voiceId"] == voice_id:
+            return key
+    return voice_id
+
+
+def _edge_tts_available() -> bool:
+    try:
+        import importlib.util  # noqa: PLC0415
+        return importlib.util.find_spec("edge_tts") is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用中文口语化回答,每次不超过三句话。
 当前运行在本机 Linux（用户主目录 /home/debianuser）。
@@ -10612,7 +10629,7 @@ BUS_LOCK = threading.Lock()
 ACTIVE_BRAIN = {"brain": None}
 BRAIN_NAME = {"name": ""}
 BUS = {"activeSurface": "conversation", "runs": [], "seq": 0,
-       "voice": "longanlingxi_v3.1", "pendingAction": None, "canvas": None,
+       "voice": "zh-CN-XiaoxiaoNeural", "pendingAction": None, "canvas": None,
        "offline": False, "mode": "online", "full_access": False}
 # 词表（从记忆台账学到的专名）与“不留痕”开关
 VOCAB_FILE = os.path.join(RUN_DIR, "ui", "vocab.json")
@@ -10640,10 +10657,12 @@ MAIL_SEND_WORDS = ["发送", "发吧", "发出去", "确认发送", "可以发",
 MAIL_CANCEL_WORDS = ["取消", "别发", "不发", "算了", "cancel"]
 _HEALTH_CACHE = {"ts": 0.0, "ok": False}
 DATA_DIR = os.path.join(RUN_DIR, "ui")
+VOICE_SETTING_FILE = os.path.join(DATA_DIR, "voice.json")
 ASSISTANT_PROFILE_FILE = os.path.join(os.path.expanduser("~/.local/share/assistant"),
                                       "profile.md")
 if not os.access(DATA_DIR, os.W_OK):
     DATA_DIR = os.path.join(RUN_DIR, "ui_user")
+VOICE_SETTING_FILE = os.path.join(DATA_DIR, "voice.json")
 os.makedirs(DATA_DIR, exist_ok=True)
 MEMORY_FILE = os.path.join(DATA_DIR, "memory.json")
 INBOX_FILE = os.path.join(DATA_DIR, "inbox.json")
@@ -10674,8 +10693,12 @@ else:
         "explorer": shutil.which("xdg-open") or "",
         "browser": (_browser_exe() or shutil.which("xdg-open") or ""),
     }
-CUA_BLOCKED = ["powershell", "cmd", "regedit", "taskmgr", "mmc",
-               "control", "wscript", "cscript"]
+if os.name == "nt":
+    CUA_BLOCKED = ["powershell", "cmd", "regedit", "taskmgr", "mmc",
+                   "control", "wscript", "cscript"]
+else:
+    CUA_BLOCKED = ["sudo", "su", "pkexec", "shutdown", "reboot",
+                   "poweroff", "mkfs", "dd"]
 
 
 def _env_or_reg(name: str) -> str:
@@ -11725,7 +11748,9 @@ def bus_snapshot() -> dict:
     with BUS_LOCK:
         runs = ([dict(r) for r in BUS["runs"][-8:]] + bg_runs)[-12:]
         surface = BUS["activeSurface"]
-        voice_key = BUS["voice"]
+        voice_key = _voice_key_for_id(str(BUS["voice"] or ""))
+        voice_speed = float(VOICE_UI.get("speed") or 1.0)
+        voice_temp = float(VOICE_UI.get("temperature") or 0.7)
         pending = BUS.get("pendingAction")
         canvas = BUS.get("canvas")
         shimmer = BUS.get("rememberedShimmer")
@@ -11742,22 +11767,21 @@ def bus_snapshot() -> dict:
     if not isinstance(canvas, dict):
         canvas = None
     asr_ok = _asr_online()
-    bailian_ok = os.path.isfile(os.path.join(
-        os.path.expanduser("~"), ".bailian", "config.json"))
+    edge_ok = _edge_tts_available()
     tesseract_ok = bool(os.environ.get("TESSERACTED_API_KEY"))
     connectors = [
-        {"slug": "everything", "label": "全部", "policy": "read_only",
-         "connected": os.path.isfile(ES), "account_label": "本地索引",
-         "spoken_status": "全部 · 只读"},
+        {"slug": "files", "label": "本机文件", "policy": "read_only",
+         "connected": True, "account_label": "用户主目录",
+         "spoken_status": "本机文件 · 只读"},
         {"slug": "asr", "label": "ASR 服务", "policy": "read_only",
          "connected": asr_ok, "account_label": "127.0.0.1:8731",
          "spoken_status": "ASR · 本地常驻"},
         {"slug": "tesseracted", "label": "Kolibri 大脑", "policy": "read_only",
          "connected": tesseract_ok, "account_label": "api.tesseracted.com",
          "spoken_status": "Kolibri-1.1 · 只读"},
-        {"slug": "bailian-tts", "label": "百炼语音", "policy": "read_only",
-         "connected": bailian_ok, "account_label": BAILIAN_MODEL,
-         "spoken_status": "百炼 TTS · 只读"},
+        {"slug": "edge-tts", "label": "Edge 神经语音", "policy": "read_only",
+         "connected": edge_ok, "account_label": voice_key,
+         "spoken_status": "Edge 神经语音 · 在线"},
         {"slug": "agentmail", "label": "AgentMail", "policy": "read_only",
          "connected": bool(_env_or_reg("AGENTMAIL_API_KEY")),
          "account_label": _env_or_reg("AGENTMAIL_INBOX") or "yiwei@agentmail.to",
@@ -11785,11 +11809,11 @@ def bus_snapshot() -> dict:
         "memories": memories,
         "connectors": connectors,
         "inbox": inbox,
-        "voice": {"voiceKey": voice_key, "speed": 1.0,
-                  "temperature": 0.7, "styleNote": ""},
+        "voice": {"voiceKey": voice_key, "speed": round(voice_speed, 2),
+                  "temperature": voice_temp, "styleNote": ""},
         "cua": {"connected": cua_connected, "status": cua_status,
                 "manifest": {"version": "3", "mode": "bounded",
-                             "allowedApps": list(CUA_ALLOWED.keys()),
+                             "allowedApps": [k for k, v in CUA_ALLOWED.items() if v],
                              "allowedPaths": [CUA_DIR],
                              "blockedApps": CUA_BLOCKED,
                              "telemetryEnabled": False},
@@ -12075,16 +12099,27 @@ def handle_mail_pending(text: str) -> str | None:
 
 
 def apply_voice_patch(patch: dict) -> dict:
-    """原版 Voice 页的预设/滑杆 -> 实际百炼音色与语速。"""
+    """原版 Voice 页的预设/滑杆 -> 当前 Edge 神经语音与语速。"""
     global ACTIVE_SPEAKER
+    speaker = ACTIVE_SPEAKER
     key = str(patch.get("voiceKey") or "").strip()
     preset = VOICE_PRESETS.get(key)
-    voice_id = preset["voiceId"] if preset else key
-    rate = preset["rate"] if preset else None
+    if preset:
+        voice_id = preset["voiceId"]
+        rate = preset["rate"]
+    elif key:
+        voice_id = key
+        rate = None
+    else:
+        voice_id = speaker.voice_id if speaker is not None else str(BUS["voice"] or "")
+        rate = None
     speed = patch.get("speed")
     if isinstance(speed, (int, float)) and float(speed) > 0:
         rate = f"{int(round((float(speed) - 1.0) * 100)):+d}%"
-    speaker = ACTIVE_SPEAKER
+        VOICE_UI["speed"] = round(float(speed), 2)
+    temp = patch.get("temperature")
+    if isinstance(temp, (int, float)):
+        VOICE_UI["temperature"] = round(max(0.0, min(1.0, float(temp))), 2)
     if speaker is not None and voice_id:
         speaker.set_voice(voice_id)
         if rate:
@@ -12092,25 +12127,55 @@ def apply_voice_patch(patch: dict) -> dict:
     if voice_id:
         with BUS_LOCK:
             BUS["voice"] = voice_id
+        saved_key = key or _voice_key_for_id(voice_id)
         _save_json(VOICE_SETTING_FILE, {
-            "voiceKey": key, "voiceId": voice_id,
-            "rate": rate or (speaker.rate if speaker else "+0%")})
+            "voiceKey": saved_key, "voiceId": voice_id,
+            "rate": rate or (speaker.rate if speaker else "+0%"),
+            "speed": VOICE_UI["speed"],
+            "temperature": VOICE_UI["temperature"]})
     print(f"[Voice] {key or '-'} -> {voice_id or '-'} "
           f"rate={speaker.rate if speaker else rate or '-'}", flush=True)
-    return {"voiceKey": key, "voiceId": voice_id,
-            "rate": speaker.rate if speaker else (rate or "")}
+    return {"voiceKey": key or _voice_key_for_id(voice_id),
+            "voiceId": voice_id,
+            "rate": speaker.rate if speaker else (rate or ""),
+            "speed": VOICE_UI["speed"],
+            "temperature": VOICE_UI["temperature"]}
 
 
 def restore_saved_voice(speaker) -> None:
     saved = _load_json(VOICE_SETTING_FILE, None)
-    if isinstance(saved, dict) and saved.get("voiceId"):
-        speaker.set_voice(str(saved["voiceId"]))
-        if saved.get("rate"):
-            speaker.rate = str(saved["rate"])
-        with BUS_LOCK:
-            BUS["voice"] = str(saved["voiceId"])
-        print(f"[Voice] 恢复上次音色 {saved.get('voiceId')} "
-              f"rate={speaker.rate}", flush=True)
+    if not isinstance(saved, dict):
+        saved = _load_json(LEGACY_VOICE_SETTING_FILE, None)
+    if not isinstance(saved, dict):
+        return
+    key = str(saved.get("voiceKey") or "").strip()
+    preset = VOICE_PRESETS.get(key)
+    voice_id = preset["voiceId"] if preset else str(saved.get("voiceId") or "")
+    rate = preset["rate"] if preset else saved.get("rate")
+    if not voice_id:
+        return
+    speaker.set_voice(voice_id)
+    if rate:
+        speaker.rate = str(rate)
+    if isinstance(saved.get("speed"), (int, float)):
+        VOICE_UI["speed"] = round(float(saved["speed"]), 2)
+    elif rate:
+        try:
+            VOICE_UI["speed"] = round(
+                1.0 + float(str(rate).replace("%", "")) / 100.0, 2)
+        except ValueError:
+            pass
+    if isinstance(saved.get("temperature"), (int, float)):
+        VOICE_UI["temperature"] = round(float(saved["temperature"]), 2)
+    with BUS_LOCK:
+        BUS["voice"] = speaker.voice_id
+    saved_key = key if key in VOICE_PRESETS else _voice_key_for_id(speaker.voice_id)
+    _save_json(VOICE_SETTING_FILE, {
+        "voiceKey": saved_key, "voiceId": speaker.voice_id,
+        "rate": speaker.rate, "speed": VOICE_UI["speed"],
+        "temperature": VOICE_UI["temperature"]})
+    print(f"[Voice] 恢复上次音色 {speaker.voice_id} "
+          f"rate={speaker.rate}", flush=True)
 
 
 def start_ui(port: int, on_talk, token: str = "", on_voice=None,
@@ -13897,8 +13962,8 @@ def main() -> int:
                     help="界面访问令牌；默认读 runs/voice/ui_token.txt，不存在则自动生成")
     ap.add_argument("--no-tts", action="store_true")
     ap.add_argument("--text", default="", help="跳过ASR直接输入一句话测试")
-    ap.add_argument("--voice", default=os.environ.get("VOICE_ASSISTANT_TTS", "longanlingxi_v3.1"),
-                    help="longanlingxi_v3.1/xiaoxiao/huihui/... 或 bailian:<id> / fish:<id>")
+    ap.add_argument("--voice", default=os.environ.get("VOICE_ASSISTANT_TTS", "xiaoxiao"),
+                    help="xiaoxiao/xiaoyi/yunxi/zh-CN-XxxNeural 或 bailian:<id> / fish:<id>")
     ap.add_argument("--rate", default="+0%", help="语速，如 -10%% / +20%%")
     ap.add_argument("--volume", type=int, default=100)
     ap.add_argument("--silence-ms", type=int, default=4500,

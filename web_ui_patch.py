@@ -8,6 +8,9 @@ rebuild)::
     python web_ui_patch.py [path/to/dist]
 
 Fixes:
+0. Keep the section pages aligned with the deployed setup: Edge neural voice
+   descriptions, VNC cloud desktop label, Linux local-computer wording, real
+   connector page labels.
 1. ``stopSpeaking`` calls the current audio's ``onended`` handler before
    pausing, so the speaking promise resolves and the UI does not freeze.
 2. Clicking "开始说话" while speaking waits up to 1s for the previous turn
@@ -222,6 +225,43 @@ def _patch_speech_fallback(text: str) -> tuple[str, bool]:
     return text, changed
 
 
+def _patch_pages_current(text: str) -> tuple[str, bool]:
+    """各栏目页面文案对齐当前实际部署：Edge 语音、VNC 云端、本机 Linux、本机服务。"""
+    pairs = [
+        ("温暖 · 不急 · Fish Drama 3",
+         "温暖女声 · Edge 神经语音（晓晓）"),
+        ("明亮 · 活泼 · Fish Drama 3",
+         "活泼女声 · Edge 神经语音（晓伊）"),
+        ("稳重 · 平静 · Fish Drama 3",
+         "稳重男声 · Edge 神经语音（云希）"),
+        ("children:`温暖度 / 表现力`", "children:`表现力（未接入）`"),
+        ("value:e.temperature,onChange:e=>t({temperature:Number(e.target.value)})",
+         "value:70,disabled:!0"),
+        ("10 · 她自己的电脑 · Orgo 云端",
+         "10 · 她自己的电脑 · 云端桌面（VNC）"),
+        ("她的夜间研究、定时任务和已完成任务会自动显示在这里。",
+         "最近的云端操作和语音会话会显示在这里。"),
+        ("09 · 你的电脑 · Cua 驱动（受限）",
+         "09 · 你的电脑 · 本机受限（Linux）"),
+        ("Samantha 还没动过你的电脑。她总是优先用 Composio 和她自己的云端电脑，并且每次操作前都会询问。",
+         "还没有本机操作记录。她优先用本机工具和自己的云端桌面，并且每次操作前都会询问。"),
+        ("全局急停：说“让我来开”或按 ⌘⇧Esc",
+         "全局急停：说“让我来开”"),
+        ("出站认证隧道 · 不暴露本地端口",
+         "本机受限模式 · 每次操作前确认"),
+        ("13 · 连接器 · Composio", "13 · 连接器"),
+        ("规则修改立即生效。已启用 Composio 防火墙。",
+         "连接状态来自本机服务。"),
+        ("Composio 尚未连接 ${e}。", "暂不支持在页面内连接 ${e}。"),
+    ]
+    changed = False
+    for old, new in pairs:
+        if old in text:
+            text = text.replace(old, new, 1)
+            changed = True
+    return text, changed
+
+
 def patch_bundle(path: str) -> bool:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         text = fh.read()
@@ -233,6 +273,7 @@ def patch_bundle(path: str) -> bool:
     text, changed7 = _patch_listening_ring(text)
     text, changed5 = _patch_playback_done(text)
     text, changed6 = _patch_speech_fallback(text)
+    text, changed8 = _patch_pages_current(text)
     if text == original:
         return False
     tmp = path + ".tmp"
@@ -240,7 +281,7 @@ def patch_bundle(path: str) -> bool:
         fh.write(text)
     os.replace(tmp, path)
     return bool(changed1 or changed2 or changed3 or changed4 or changed5
-                or changed6 or changed7)
+                or changed6 or changed7 or changed8)
 
 
 def ensure_web_ui_patched(dist_dir: str) -> list[str]:

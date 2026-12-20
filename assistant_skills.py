@@ -250,6 +250,8 @@ def _merge_in(skill_ids: list[str], candidate: bool = False) -> str | None:
         for t in s.get("tools", []):
             if t not in tools:
                 tools.append(t)
+    passed_picked = [s for s in picked if s.get("passed")]
+    last_picked = passed_picked[-1] if passed_picked else picked[-1]
     new_id = picked[0]["id"]
     new_meta = {
         "id": new_id,
@@ -259,7 +261,7 @@ def _merge_in(skill_ids: list[str], candidate: bool = False) -> str | None:
         "tools": tools,
         "version": max((int(s.get("version", 1) or 1) for s in picked), default=1),
         "usage": sum(int(s.get("usage", 0) or 0) for s in picked),
-        "last_result": picked[-1].get("last_result", ""),
+        "last_result": last_picked.get("last_result", ""),
         "passed": all(bool(s.get("passed")) for s in picked),
     }
     body = "\n\n".join(b for b in bodies if b)

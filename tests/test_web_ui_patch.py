@@ -68,6 +68,36 @@ def test_patch_speech_fallback_stays_silent(tmp_path):
     assert p.ensure_web_ui_patched(str(tmp_path)) == []
 
 
+def test_patch_pages_reflect_current_setup(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    path = assets / "index-abc123.js"
+    path.write_text(
+        "温暖 · 不急 · Fish Drama 3;明亮 · 活泼 · Fish Drama 3;"
+        "稳重 · 平静 · Fish Drama 3;children:`温暖度 / 表现力`;"
+        "value:e.temperature,onChange:e=>t({temperature:Number(e.target.value)});"
+        "10 · 她自己的电脑 · Orgo 云端;"
+        "她的夜间研究、定时任务和已完成任务会自动显示在这里。;"
+        "09 · 你的电脑 · Cua 驱动（受限）;"
+        "Samantha 还没动过你的电脑。她总是优先用 Composio 和她自己的云端电脑，并且每次操作前都会询问。;"
+        "全局急停：说“让我来开”或按 ⌘⇧Esc;出站认证隧道 · 不暴露本地端口;"
+        "13 · 连接器 · Composio;规则修改立即生效。已启用 Composio 防火墙。;"
+        "Composio 尚未连接 ${e}。",
+        encoding="utf-8")
+    assert p.ensure_web_ui_patched(str(tmp_path)) == ["index-abc123.js"]
+    text = path.read_text(encoding="utf-8")
+    assert "Fish Drama 3" not in text
+    assert "Edge 神经语音（晓晓）" in text
+    assert "value:70,disabled:!0" in text
+    assert "Orgo 云端" not in text
+    assert "云端桌面（VNC）" in text
+    assert "本机受限（Linux）" in text
+    assert "⌘⇧Esc" not in text
+    assert "13 · 连接器 · Composio" not in text
+    assert "Composio 尚未连接" not in text
+    assert p.ensure_web_ui_patched(str(tmp_path)) == []
+
+
 def test_patch_speech_fallback_removes_previous_await_patch(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
