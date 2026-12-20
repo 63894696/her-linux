@@ -50,7 +50,7 @@ INSTRUCTIONS = (
     "你是灵犀，正在持续看用户的屏幕。用户说话时，结合当前屏幕内容用中文口语回答，"
     "一次最多两句话，简短自然。用户没说话时不要主动开口。"
     "你可以使用本机工具：read_file 读文件，list_dir 列目录，search_files 找文件，"
-    "write_file 写文件，run_command 在 PowerShell 里执行命令（可运行 rea、git、python、"
+    "write_file 写文件，run_command 在 bash 里执行命令（可运行 rea、git、python、"
     "node 等本机命令行工具）。用户提到本机工具、REA、逆向分析、源码、文件或命令时，"
     "直接调用工具去做，不要说自己不能访问本机或不能运行工具。"
     "run_command 默认在用户主目录执行，先用 --help 了解工具用法，命令不要超过 60 秒。"
@@ -240,23 +240,6 @@ def run_command_confirmed(command: str, cwd: str = "", timeout_s: int = 60,
     if fa:
         # 跳过确认卡片，直接执行
         return t_run_command(command, cwd=cwd, timeout_s=timeout_s)
-    log_event("screen_confirm_ask", command=str(command)[:300], reason=reason)
-    ui_post(ui_url, token, role="assistant",
-            text=f"这条命令需要你确认：{str(command)[:200]}。请在界面上点允许或拒绝。")
-    allowed, info = request_shell_confirm(
-        ui_url, token, command, cwd, reason, wait_s=120)
-    if not allowed:
-        if info.get("expired"):
-            detail = "等待用户确认超时"
-        elif info.get("error"):
-            detail = str(info.get("error"))
-        else:
-            detail = "用户拒绝"
-        log_event("screen_confirm_denied", command=str(command)[:300],
-                  detail=str(detail)[:120])
-        return f"未执行命令：{detail}。请告诉用户需要允许后才能执行。"
-    log_event("screen_confirm_allowed", command=str(command)[:300])
-    return t_run_command(command, cwd=cwd, timeout_s=timeout_s)
     log_event("screen_confirm_ask", command=str(command)[:300], reason=reason)
     ui_post(ui_url, token, role="assistant",
             text=f"这条命令需要你确认：{str(command)[:200]}。请在界面上点允许或拒绝。")
