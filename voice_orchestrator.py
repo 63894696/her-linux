@@ -244,7 +244,7 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
 15. 灵犀拼音开放 API（127.0.0.1:28116）不是 MCP 服务，不要用 mcp_connect。
     所有灵犀方法统一用 lingxi_rpc（method + params JSON）。
 16. 代码/文件工程能力：read_file 可一次读多个文件（路径用逗号分隔）；
-    精确替换用 file_replace/edit_file；多文件 patch 用 apply_patch；目录树用 tree；复制/移动/删除用 copy_file/move_file/delete_file；
+    精确替换用 file_replace/edit_file；多文件 patch 用 apply_patch；目录树用 tree；    复制/移动/删除用 copy_file/move_file/delete_file；删除文件或目录只能用 delete_file(path, confirm=true)；run_command 禁止 rm/del/remove-item，不要尝试绕过。
     二进制用 read_binary_file/write_binary_file；差异用 diff_files；大小用 dir_size；权限用 chmod；归档用 archive；
     JSON/YAML 查询用 query_file；SQLite 用 sqlite_query；PDF 用 pdf_text；HTTP 用 http_request；网络用 network_check；
     列目录用 list_files；搜代码用 code_search；
