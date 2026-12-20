@@ -7099,6 +7099,10 @@ def _bg_announce_process_done(key: str, info: dict, rc) -> None:
 _HER_ANNOUNCE_LOCK = threading.Lock()
 _HER_ANNOUNCE_QUEUE: list[dict] = []
 _HER_PLAYBACK_PENDING = False
+_HER_PLAYBACK_GEN = 0
+_HER_PLAYBACK_TIMEOUT = 60.0
+_HER_PLAYBACK_TIMEOUT_PER_CHAR = 0.4
+_HER_PLAYBACK_TIMEOUT_MAX = 600.0
 
 
 def _her_show_announcement(item: dict) -> None:
@@ -7126,7 +7130,9 @@ def _her_show_announcement(item: dict) -> None:
 
 
 def _her_flush_announcements() -> None:
-    """空闲时按先后顺序显示并播报排队中的后台告知；忙时保持排队。"""
+    """空闲时按先后顺序显示并播报排队中的后台告知；忙或等前端播完时保持排队。"""
+    if _HER_PLAYBACK_PENDING:
+        return
     while True:
         if not TURN_LOCK.acquire(blocking=False):
             return
@@ -7153,10 +7159,54 @@ def _her_announce(text: str, speak: bool = True) -> str:
     return text
 
 
+def _her_playback_timeout_for(reply_chars: int = 0) -> float:
+    """按回复字数计算播放等待超时秒数；长回复留足朗读时间。"""
+    raw = os.environ.get("HER_PLAYBACK_DONE_TIMEOUT")
+    if raw is None:
+        base = _HER_PLAYBACK_TIMEOUT
+    else:
+        try:
+            base = float(raw)
+        except (TypeError, ValueError):
+            base = _HER_PLAYBACK_TIMEOUT
+    if base <= 0:
+        return 0.0
+    try:
+        chars = max(0, int(reply_chars or 0))
+    except (TypeError, ValueError):
+        chars = 0
+    timeout = base + chars * _HER_PLAYBACK_TIMEOUT_PER_CHAR
+    return min(_HER_PLAYBACK_TIMEOUT_MAX, timeout)
+
+
+def _her_schedule_playback_timeout(reply_chars: int = 0) -> None:
+    """前端一直不发 playback_done 时，超时后仍刷新排队的后台告知。"""
+    global _HER_PLAYBACK_GEN
+    _HER_PLAYBACK_GEN += 1
+    gen = _HER_PLAYBACK_GEN
+    timeout = _her_playback_timeout_for(reply_chars)
+    if timeout <= 0:
+        return
+
+    def _wait() -> None:
+        time.sleep(timeout)
+        if _HER_PLAYBACK_GEN == gen and _HER_PLAYBACK_PENDING:
+            try:
+                log_event("playback_done_timeout", timeout=timeout,
+                          reply_chars=int(reply_chars or 0))
+            except Exception:  # noqa: BLE001
+                pass
+            _her_playback_done()
+
+    threading.Thread(target=_wait, name="her-playback-timeout",
+                     daemon=True).start()
+
+
 def _release_turn(flush: bool = True, flush_announcements: bool | None = None,
                   defer: bool = False, defer_flush: bool = False,
                   defer_announcement: bool = False,
-                  defer_announcements: bool = False, **_kw) -> None:
+                  defer_announcements: bool = False,
+                  reply_chars: int = 0, **_kw) -> None:
     """结束当前回合：回到 idle，释放锁，再按需补播排队的后台告知。
 
     文字/浏览器回合的回复音频由前端播放，补播需等前端播完后再触发，
@@ -7174,11 +7224,13 @@ def _release_turn(flush: bool = True, flush_announcements: bool | None = None,
         # 保持排队，等前端音频播完后通过 /os1/local/playback_done 触发
         global _HER_PLAYBACK_PENDING
         _HER_PLAYBACK_PENDING = True
+        _her_schedule_playback_timeout(reply_chars)
 
 
 def _her_playback_done() -> None:
     """前端本轮回复音频播完后调用：刷新排队的后台告知。"""
-    global _HER_PLAYBACK_PENDING
+    global _HER_PLAYBACK_PENDING, _HER_PLAYBACK_GEN
+    _HER_PLAYBACK_GEN += 1
     _HER_PLAYBACK_PENDING = False
     _her_flush_announcements()
 
@@ -12648,10 +12700,8 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
             elif path in ("/os1/local/playback_done", "/os1/local/audio_done",
                           "/os1/local/speak_done", "/os1/local/played",
                           "/os1/local/announcement_flush"):
-                global _HER_PLAYBACK_PENDING
-                _HER_PLAYBACK_PENDING = False
                 try:
-                    _her_flush_announcements()
+                    _her_playback_done()
                 except Exception:  # noqa: BLE001
                     pass
                 self._send(200, '{"ok":true}')
@@ -13158,6 +13208,7 @@ def browser_turn(a, speaker: Speaker, brain, messages, audio_b64: str) -> dict:
         return {"error": "busy", "text": "", "reply": "", "audio_b64": ""}
     src = os.path.join(RUN_DIR, "browser_in.bin")
     wav = os.path.join(RUN_DIR, "browser_in.wav")
+    reply_chars = 0
     try:
         ui_set("listening")
         bus_run_start("聆听(浏览器)…")
@@ -13249,7 +13300,9 @@ def browser_turn(a, speaker: Speaker, brain, messages, audio_b64: str) -> dict:
                      "Authorization": "Bearer " + asr_token()})
         with urllib.request.urlopen(req, timeout=180) as r:
             text = (json.load(r).get("text") or "").strip()
-        return voice_turn_reply(speaker, brain, messages, text, via="browser")
+        result = voice_turn_reply(speaker, brain, messages, text, via="browser")
+        reply_chars = len(str(result.get("reply") or ""))
+        return result
     except Exception as exc:  # noqa: BLE001
         bus_run_done("出错")
         log_event("browser_error", error=str(exc)[:300])
@@ -13261,7 +13314,7 @@ def browser_turn(a, speaker: Speaker, brain, messages, audio_b64: str) -> dict:
                 os.remove(p)
             except OSError:
                 pass
-        _release_turn(flush=False)
+        _release_turn(flush=False, reply_chars=reply_chars)
 
 
 def host_mic_turn(a, speaker: Speaker, brain, messages) -> dict:
@@ -13295,6 +13348,7 @@ def text_turn(a, speaker: Speaker, brain, messages, text: str) -> dict:
     """界面里的文字/按钮指令：直接跑一轮，返回文字与 TTS 音频。"""
     if not TURN_LOCK.acquire(blocking=False):
         return {"error": "busy", "text": "", "reply": "", "audio_b64": ""}
+    reply = ""
     try:
         text = (text or "").strip()
         if not text:
@@ -13307,6 +13361,7 @@ def text_turn(a, speaker: Speaker, brain, messages, text: str) -> dict:
                          or handle_offline_command(text)
                          or handle_debate_command(text, brain))
         if pending_reply:
+            reply = pending_reply
             ui_set(add={"role": "assistant", "text": pending_reply})
             append_conversation_turn(text, pending_reply)
             audio = b""
@@ -13349,7 +13404,7 @@ def text_turn(a, speaker: Speaker, brain, messages, text: str) -> dict:
         return {"error": str(exc)[:200], "text": "", "reply": "",
                 "audio_b64": ""}
     finally:
-        _release_turn(flush=False)
+        _release_turn(flush=False, reply_chars=len(reply))
 
 
 def open_text_dialog(a, speaker: Speaker, brain, messages) -> None:

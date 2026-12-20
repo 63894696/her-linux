@@ -17,6 +17,9 @@ Fixes:
    ``thinking`` state changes reach the ring.
 4. ``listening`` takes priority over background ``working``, so recording
    shows the listening ring while background jobs keep running.
+5. Text/browser replies notify ``/os1/local/playback_done`` only after audio
+   playback finishes.  The ``speechSynthesis`` fallback waits for
+   ``utterance.onend`` with a length-based timeout.
 """
 from __future__ import annotations
 
@@ -113,20 +116,53 @@ def _patch_ring_order(text: str) -> tuple[str, bool]:
 
 def _patch_playback_done(text: str) -> tuple[str, bool]:
     """文字/浏览器回合音频播完后通知服务器刷新后台告知队列。"""
-    if "/os1/local/playback_done" in text:
-        return text, False
     changed = False
-    old1 = "await S(await e.json())"
-    new1 = ("await S(await e.json());"
-            "fetch(`${r}/os1/local/playback_done`,{method:`POST`}).catch(()=>{})")
-    if old1 in text:
-        text = text.replace(old1, new1, 1)
+    if "/os1/local/playback_done" not in text:
+        old1 = "await S(await e.json())"
+        new1 = ("await S(await e.json());"
+                "fetch(`${r}/os1/local/playback_done`,{method:`POST`}).catch(()=>{})")
+        if old1 in text:
+            text = text.replace(old1, new1, 1)
+            changed = True
+        old2 = ":await S(t)"
+        new2 = (":await S(t);"
+                "fetch(`${r}/os1/local/playback_done`,{method:`POST`}).catch(()=>{})")
+        if old2 in text:
+            text = text.replace(old2, new2, 1)
+            changed = True
+    return text, changed
+
+
+def _patch_speech_fallback(text: str) -> tuple[str, bool]:
+    """语音合成回退要等 utterance.onend 或超时后再继续，避免提前补播。"""
+    changed = False
+    old_main = ("else if(e.reply){speechSynthesis.cancel();"
+                "let t=new SpeechSynthesisUtterance(e.reply);"
+                "t.lang=`zh-CN`,speechSynthesis.speak(t)}")
+    new_main = ("else if(e.reply){speechSynthesis.cancel();"
+                "let t=new SpeechSynthesisUtterance(e.reply);t.lang=`zh-CN`;"
+                "await new Promise(r=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),r())},"
+                "o=setTimeout(a,Math.min(6e4,Math.max(4e3,e.reply.length*300+2e3)));"
+                "t.onend=a,t.onerror=a;"
+                "try{speechSynthesis.speak(t)}catch{a()}})}")
+    if old_main in text:
+        text = text.replace(old_main, new_main, 1)
         changed = True
-    old2 = ":await S(t)"
-    new2 = (":await S(t);"
-            "fetch(`${r}/os1/local/playback_done`,{method:`POST`}).catch(()=>{})")
-    if old2 in text:
-        text = text.replace(old2, new2, 1)
+    old_panel = ("n.audio_b64)new Audio(`data:${n.mime||`audio/mpeg`};base64,"
+                 "${n.audio_b64}`).play().catch(()=>void 0);"
+                 "else if(n.reply){let e=new SpeechSynthesisUtterance(n.reply);"
+                 "e.lang=`zh-CN`,speechSynthesis.speak(e)}")
+    new_panel = ("n.audio_b64){let e=new Audio(`data:${n.mime||`audio/mpeg`};base64,"
+                 "${n.audio_b64}`);await new Promise(t=>{e.onended=t,e.onerror=t,"
+                 "e.play().catch(t)})}else if(n.reply){let e=new "
+                 "SpeechSynthesisUtterance(n.reply);e.lang=`zh-CN`;"
+                 "await new Promise(t=>{let i=0,a=()=>{i||(i=1,clearTimeout(o),t())},"
+                 "o=setTimeout(a,Math.min(6e4,Math.max(4e3,n.reply.length*300+2e3)));"
+                 "e.onend=a,e.onerror=a;"
+                 "try{speechSynthesis.speak(e)}catch{a()}})}"
+                 "fetch(`/os1/local/playback_done`,{method:`POST`}).catch(()=>void 0);")
+    if old_panel in text:
+        text = text.replace(old_panel, new_panel, 1)
         changed = True
     return text, changed
 
@@ -140,13 +176,15 @@ def patch_bundle(path: str) -> bool:
     text, changed3 = _patch_state_poll_busy(text)
     text, changed4 = _patch_ring_order(text)
     text, changed5 = _patch_playback_done(text)
+    text, changed6 = _patch_speech_fallback(text)
     if text == original:
         return False
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     os.replace(tmp, path)
-    return bool(changed1 or changed2 or changed3 or changed4 or changed5)
+    return bool(changed1 or changed2 or changed3 or changed4 or changed5
+                or changed6)
 
 
 def ensure_web_ui_patched(dist_dir: str) -> list[str]:

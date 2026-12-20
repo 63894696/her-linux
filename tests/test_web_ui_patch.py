@@ -37,3 +37,23 @@ def test_patch_bundle_and_idempotent(tmp_path):
     assert "if(!c.current||s.current!==`speaking`)" in text
     assert "e===`listening`?`listening`:n.some" in text
     assert p.ensure_web_ui_patched(str(tmp_path)) == []
+
+
+def test_patch_speech_fallback_waits_for_onend(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    path = assets / "index-abc123.js"
+    path.write_text(
+        "S=(0,l.useCallback)(async e=>{if(e.text){}else if(e.reply){"
+        "speechSynthesis.cancel();let t=new SpeechSynthesisUtterance(e.reply);"
+        "t.lang=`zh-CN`,speechSynthesis.speak(t)}},[]),"
+        "u=async()=>{if(x,n.audio_b64)new Audio(`data:${n.mime||`audio/mpeg`};base64,"
+        "${n.audio_b64}`).play().catch(()=>void 0);else if(n.reply){let e=new "
+        "SpeechSynthesisUtterance(n.reply);e.lang=`zh-CN`,speechSynthesis.speak(e)}",
+        encoding="utf-8")
+    assert p.ensure_web_ui_patched(str(tmp_path)) == ["index-abc123.js"]
+    text = path.read_text(encoding="utf-8")
+    assert text.count("t.onend=a,t.onerror=a") == 1
+    assert text.count("e.onend=a,e.onerror=a") == 1
+    assert "/os1/local/playback_done" in text
+    assert p.ensure_web_ui_patched(str(tmp_path)) == []

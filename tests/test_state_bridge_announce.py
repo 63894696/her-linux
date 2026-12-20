@@ -37,6 +37,11 @@ def _setup_announce(monkeypatch, tmp_path, *, speaker=None):
     monkeypatch.setattr(vo, "_HER_ANNOUNCE_LOCK", threading.Lock())
     monkeypatch.setattr(vo, "_HER_ANNOUNCE_QUEUE", [])
     monkeypatch.setattr(vo, "ACTIVE_SPEAKER", speaker)
+    monkeypatch.setattr(vo, "_HER_PLAYBACK_PENDING", False)
+    monkeypatch.setattr(vo, "_HER_PLAYBACK_GEN", 0)
+    monkeypatch.setattr(vo, "_HER_PLAYBACK_TIMEOUT", 60.0)
+    monkeypatch.setattr(vo, "_HER_PLAYBACK_TIMEOUT_PER_CHAR", 0.4)
+    monkeypatch.setattr(vo, "_HER_PLAYBACK_TIMEOUT_MAX", 600.0)
     monkeypatch.setattr(vo, "set_mic_muted", lambda _muted: None)
 
 
@@ -103,6 +108,117 @@ def test_announce_queue_is_fifo_after_turn_ends(monkeypatch, tmp_path):
     assert vo.UI_STATE["status"] == "idle"
     turns = json.loads((tmp_path / "conversation_turns.json").read_text(encoding="utf-8"))
     assert [t["content"] for t in turns] == [first, second]
+
+
+def test_deferred_turn_waits_for_playback_done(monkeypatch, tmp_path):
+    speaker = _FakeSpeaker()
+    _setup_announce(monkeypatch, tmp_path, speaker=speaker)
+    monkeypatch.setenv("HER_PLAYBACK_DONE_TIMEOUT", "0")
+    vo.UI_STATE["status"] = "thinking"
+    vo.TURN_LOCK.acquire()
+    try:
+        vo._her_announce("后台进程 p2 已结束")
+        vo._release_turn(flush=False)
+    except Exception:
+        vo.TURN_LOCK.release()
+        raise
+    assert vo._HER_PLAYBACK_PENDING is True
+    assert speaker.said == []
+    assert len(vo._HER_ANNOUNCE_QUEUE) == 1
+
+    vo._her_playback_done()
+
+    assert vo._HER_PLAYBACK_PENDING is False
+    assert speaker.said == ["后台进程 p2 已结束"]
+    assert vo._HER_ANNOUNCE_QUEUE == []
+
+
+def test_announce_during_pending_playback_stays_queued(monkeypatch, tmp_path):
+    speaker = _FakeSpeaker()
+    _setup_announce(monkeypatch, tmp_path, speaker=speaker)
+    monkeypatch.setenv("HER_PLAYBACK_DONE_TIMEOUT", "0")
+    vo.TURN_LOCK.acquire()
+    try:
+        vo._release_turn(flush=False)
+    except Exception:
+        vo.TURN_LOCK.release()
+        raise
+    assert vo._HER_PLAYBACK_PENDING is True
+
+    vo._her_announce("后台进程 p4 已结束")
+
+    assert speaker.said == []
+    assert not vo.UI_STATE["history"]
+    assert len(vo._HER_ANNOUNCE_QUEUE) == 1
+
+    vo._her_playback_done()
+
+    assert speaker.said == ["后台进程 p4 已结束"]
+    assert vo._HER_ANNOUNCE_QUEUE == []
+
+
+def test_deferred_turn_timeout_flushes_without_playback_done(monkeypatch, tmp_path):
+    speaker = _FakeSpeaker()
+    _setup_announce(monkeypatch, tmp_path, speaker=speaker)
+    monkeypatch.setenv("HER_PLAYBACK_DONE_TIMEOUT", "0.1")
+    vo.UI_STATE["status"] = "thinking"
+    vo.TURN_LOCK.acquire()
+    try:
+        vo._her_announce("后台进程 p3 已结束")
+        vo._release_turn(flush=False)
+    except Exception:
+        vo.TURN_LOCK.release()
+        raise
+    assert speaker.said == []
+    deadline = time.time() + 2
+    while time.time() < deadline and (
+            not speaker.said or vo._HER_PLAYBACK_PENDING
+            or vo.TURN_LOCK.locked() or vo._HER_ANNOUNCE_QUEUE):
+        time.sleep(0.02)
+    assert speaker.said == ["后台进程 p3 已结束"]
+    assert vo._HER_PLAYBACK_PENDING is False
+    assert vo._HER_ANNOUNCE_QUEUE == []
+
+
+def test_playback_timeout_scales_with_reply_length(monkeypatch):
+    monkeypatch.delenv("HER_PLAYBACK_DONE_TIMEOUT", raising=False)
+    short = vo._her_playback_timeout_for(0)
+    assert short == vo._HER_PLAYBACK_TIMEOUT
+    assert short >= 60.0
+    long = vo._her_playback_timeout_for(5000)
+    assert long == vo._HER_PLAYBACK_TIMEOUT_MAX
+    mid = vo._her_playback_timeout_for(500)
+    assert mid == min(
+        vo._HER_PLAYBACK_TIMEOUT_MAX,
+        vo._HER_PLAYBACK_TIMEOUT + 500 * vo._HER_PLAYBACK_TIMEOUT_PER_CHAR)
+    assert mid > short
+    monkeypatch.setenv("HER_PLAYBACK_DONE_TIMEOUT", "0")
+    assert vo._her_playback_timeout_for(500) == 0.0
+
+
+def test_long_reply_timeout_does_not_flush_early(monkeypatch, tmp_path):
+    speaker = _FakeSpeaker()
+    _setup_announce(monkeypatch, tmp_path, speaker=speaker)
+    monkeypatch.setenv("HER_PLAYBACK_DONE_TIMEOUT", "0.05")
+    vo.UI_STATE["status"] = "thinking"
+    vo.TURN_LOCK.acquire()
+    try:
+        vo._her_announce("后台进程 p5 已结束")
+        vo._release_turn(flush=False, reply_chars=20)
+    except Exception:
+        vo.TURN_LOCK.release()
+        raise
+    assert vo._HER_PLAYBACK_PENDING is True
+    time.sleep(0.3)
+    assert vo._HER_PLAYBACK_PENDING is True
+    assert speaker.said == []
+    assert len(vo._HER_ANNOUNCE_QUEUE) == 1
+
+    vo._her_playback_done()
+
+    assert vo._HER_PLAYBACK_PENDING is False
+    assert speaker.said == ["后台进程 p5 已结束"]
+    assert vo._HER_ANNOUNCE_QUEUE == []
 
 
 def test_background_task_announces_and_reports_running_work(monkeypatch, tmp_path):
