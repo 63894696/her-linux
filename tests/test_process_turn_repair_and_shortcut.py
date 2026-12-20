@@ -84,3 +84,35 @@ def test_repeated_tool_failures_do_not_loop(monkeypatch):
     out = vo.process_turn(brain, messages, "do it", tts=False)
     assert out == "fallback"
     assert brain.calls <= 4
+
+def test_multi_round_tool_loop(monkeypatch):
+    monkeypatch.setattr(vo, "ensure_mcp_servers", lambda: None)
+    monkeypatch.setitem(vo.TOOL_RUNNERS, "web_search", lambda query, count=5: "SEARCH OK")
+    monkeypatch.setitem(vo.TOOL_RUNNERS, "read_file", lambda path: "FILE OK")
+
+    class _TwoRoundBrain:
+        def __init__(self):
+            self.calls = 0
+
+        @property
+        def supports_tools(self):
+            return True
+
+        def chat(self, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return {"role": "assistant", "content": "",
+                        "tool_calls": [{"id": "1", "function": {
+                            "name": "web_search", "arguments": "{\"query\": \"x\"}"}}]}
+            if self.calls == 2:
+                return {"role": "assistant", "content": "",
+                        "tool_calls": [{"id": "2", "function": {
+                            "name": "read_file", "arguments": "{\"path\": \"/tmp/x\"}"}}]}
+            return {"role": "assistant", "content": "查完了"}
+
+    brain = _TwoRoundBrain()
+    messages = [{"role": "system", "content": "sys"}]
+    out = vo.process_turn(brain, messages, "查一下", tts=False)
+    assert out == "查完了"
+    assert brain.calls == 3
+    assert len([m for m in messages if m.get("role") == "tool"]) == 2

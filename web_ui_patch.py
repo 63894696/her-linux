@@ -1,0 +1,110 @@
+"""Re-apply the os1-her Web UI speech-interrupt fix to a rebuilt dist bundle.
+
+The os1-her frontend is vendored as prebuilt dist assets only. Rebuilding or
+replacing ``apps/web/dist`` overwrites the JS bundle, so this patch is kept in
+the repo and re-applied by ``start_ui`` (and can be run manually after a UI
+rebuild)::
+
+    python web_ui_patch.py [path/to/dist]
+
+Fixes:
+1. ``stopSpeaking`` calls the current audio's ``onended`` handler before
+   pausing, so the speaking promise resolves and the UI does not freeze.
+2. Clicking "开始说话" while speaking waits up to 1s for the previous turn
+   flag to clear instead of returning early.
+"""
+from __future__ import annotations
+
+import glob
+import os
+import re
+import sys
+
+
+def _patch_stop_speaking(text: str) -> tuple[str, bool]:
+    marker = "/os1/local/interrupt"
+    idx = text.find(marker)
+    while idx >= 0:
+        cb = text.rfind("useCallback)(()=>{", max(0, idx - 800), idx)
+        if cb >= 0:
+            body_start = text.find("{", cb) + 1
+            cancel = text.find("try{speechSynthesis.cancel()}", body_start, idx)
+            if cancel >= 0:
+                prefix = text[body_start:cancel]
+                if "onended?.()" in prefix:
+                    return text, False
+                m = re.search(r"([A-Za-z_$][\w$]*)\.current", prefix)
+                if m:
+                    var = m.group(1)
+                    new_prefix = (f"let _h={var}.current;if(_h){{{var}.current=null;"
+                                  f"try{{_h.onended?.()}}catch{{}}_h.pause()}}")
+                    return text[:body_start] + new_prefix + text[cancel:], True
+        idx = text.find(marker, idx + 1)
+    return text, False
+
+
+def _patch_chip_wait(text: str) -> tuple[str, bool]:
+    marker = "/os1/local/text"
+    idx = text.find(marker)
+    pattern = re.compile(
+        r",([A-Za-z_$][\w$]*)\.current\)\{"
+        r"([A-Za-z_$][\w$]*)\.current\?\.\(\);return\}")
+    while idx >= 0:
+        start = max(0, idx - 700)
+        window = text[start:idx]
+        if "i<50&&" in window and "setTimeout(q,20)" in window:
+            return text, False
+        m = None
+        for m in pattern.finditer(window):
+            pass
+        if m:
+            var = m.group(1)
+            begin = start + m.start()
+            end = start + m.end()
+            repl = (f",{var}.current){{for(let i=0;i<50&&{var}.current;i++)"
+                    f"await new Promise(q=>setTimeout(q,20));if({var}.current)return}}")
+            return text[:begin] + repl + text[end:], True
+        idx = text.find(marker, idx + 1)
+    return text, False
+
+
+def patch_bundle(path: str) -> bool:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    original = text
+    text, changed1 = _patch_stop_speaking(text)
+    text, changed2 = _patch_chip_wait(text)
+    if text == original:
+        return False
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+    return bool(changed1 or changed2)
+
+
+def ensure_web_ui_patched(dist_dir: str) -> list[str]:
+    changed: list[str] = []
+    pattern = os.path.join(dist_dir, "assets", "index-*.js")
+    for path in sorted(glob.glob(pattern)):
+        try:
+            if patch_bundle(path):
+                changed.append(os.path.basename(path))
+        except OSError:
+            continue
+    return changed
+
+
+def main() -> int:
+    if len(sys.argv) > 1:
+        dist = sys.argv[1]
+    else:
+        dist = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "vendor", "os1-her", "apps", "web", "dist")
+    changed = ensure_web_ui_patched(dist)
+    print("patched: " + ", ".join(changed) if changed else "already patched or no bundle")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

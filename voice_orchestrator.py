@@ -190,7 +190,8 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    直接调用工具，不要在调用前先用文字复述再等用户点头；工具返回后再请用户确认。
 8. 流程纪律：需求模糊先反问一句，不猜；多步骤任务先给 3-5 行计划，用户点头再执行；
    长文档或大改动分块写，每块写完汇报一句并给路径；改动后用 code_search / run_tests 校验，
-   不靠“应该没问题”；每次工具调用后一句话汇报结果和路径。不要把工具参数当成回答文本输出。
+   不靠“应该没问题”。同一条消息里可连续多轮调用工具，核查类任务先查完再一次性给结论，
+   不要每查一项就停下来汇报进度或等用户说继续；发现实质问题可先说明。不要把工具参数当成回答文本输出。
    工具列表已提供时必须直接调用工具；不要声称“不能调用工具”或被要求不调用工具。
    不要声称已发送。用户说“发送/取消”或点弹窗后由系统执行。
 8. 个人日程**只用 caldav_agenda / caldav_create / caldav_delete**（Radicale）。
@@ -257,9 +258,12 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "read_file",
-        "description": "读取本地文本文件内容(截断到前4000字符)",
+        "description": "读取本地文本文件内容(默认最多前8000字符，可用 offset/max_chars 继续分段读取)",
         "parameters": {"type": "object", "properties": {
-            "path": {"type": "string"}}, "required": ["path"]},
+            "path": {"type": "string"},
+            "offset": {"type": "integer", "description": "起始字符偏移，默认 0"},
+            "max_chars": {"type": "integer", "description": "最多读取字符数，默认 8000"}},
+            "required": ["path"]},
     },
 }, WRITE_FILE_TOOL, {
     "type": "function",
@@ -1739,7 +1743,7 @@ def _detect_text_encoding(path: str) -> str:
     return "utf-8"
 
 
-def t_read_file(path: str) -> str:
+def t_read_file(path: str, offset: int = 0, max_chars: int = 8000) -> str:
     items = [x.strip() for x in str(path or "").replace("\n", ",").split(",") if x.strip()]
     if len(items) > 1:
         return t_read_files(",".join(items))
@@ -1747,8 +1751,23 @@ def t_read_file(path: str) -> str:
     if not pth or not os.path.isfile(pth):
         return f"文件不存在: {pth}"
     enc = _detect_text_encoding(pth)
+    try:
+        start = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        start = 0
+    try:
+        cap = max(500, min(int(max_chars or 8000), 20000))
+    except (TypeError, ValueError):
+        cap = 8000
     with open(pth, encoding=enc, errors="replace") as fh:
-        return fh.read(4000)
+        if start:
+            fh.read(start)
+        chunk = fh.read(cap)
+        more = fh.read(1)
+    if more:
+        nxt = start + len(chunk)
+        chunk += f"\n[内容已截断，从 offset={nxt} 继续读取]"
+    return chunk
 
 
 def t_run_command(command: str) -> str:
@@ -6432,7 +6451,8 @@ def t_assistant_skill_approve(candidate_id: str = "") -> str:
         if not cands:
             return "没有待审核的候选技能卡"
         cid = str(cands[0].get("id") or "")
-    return ("已批准候选技能卡 " + cid) if approve_skill(cid) else ("未找到候选技能卡 " + cid)
+    return (("已批准候选技能卡 " + cid) if approve_skill(cid)
+            else ("未批准候选技能卡 " + cid + "（不存在、未通过或步骤为空）"))
 
 
 def t_assistant_skill_reject(candidate_id: str = "") -> str:
@@ -10258,9 +10278,13 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                 print(f"  [工具] {name}({json.dumps(args, ensure_ascii=False)[:120]})")
                 if str(result).startswith(("工具 ", "未知工具")):
                     round_had_tool_failure = True
+                _tool_text = str(result)
+                if len(_tool_text) > 12000:
+                    _tool_text = (_tool_text[:12000]
+                                  + f"\n[工具输出已截断，共 {len(_tool_text)} 字符]")
                 messages.append({"role": "tool",
                                 "tool_call_id": call.get("id", ""),
-                                "content": str(result)[:3000]})
+                                "content": _tool_text})
             if round_had_tool_failure:
                 if not tool_repair_used and round_no < 6:
                     tool_repair_used = True
@@ -10268,26 +10292,26 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                                     "content": "工具调用失败，请检查参数并重新调用工具；不要编造结果。"})
                     continue
                 tools_disabled = True
-            if not reply:
-                _fb_msgs = list(messages)
+            # 继续下一轮，让模型根据工具结果决定是否再调用工具或作答。
+        if not reply:
+            _fb_msgs = list(messages)
+            _fb_msgs.append({"role": "user",
+                            "content": "请根据以上工具结果，用中文直接回答用户。不要调用工具，不要输出 DSML 或 JSON。"})
+            msg = brain.chat(_fb_msgs, [])
+            _fb_text = (msg.get("content") or "").strip()
+            if _has_pseudo_tool_marker(_fb_text) or "DSML" in _fb_text or "DSML" in _fb_text.upper():
+                _fb_msgs.append({"role": "assistant", "content": _fb_text})
                 _fb_msgs.append({"role": "user",
-                                "content": "请根据以上工具结果，用中文直接回答用户。不要调用工具，不要输出 DSML 或 JSON。"})
+                                "content": "不要调用工具。请直接用中文总结以上工具结果。"})
                 msg = brain.chat(_fb_msgs, [])
                 _fb_text = (msg.get("content") or "").strip()
-                if _has_pseudo_tool_marker(_fb_text) or "DSML" in _fb_text or "DSML" in _fb_text.upper():
-                    _fb_msgs.append({"role": "assistant", "content": _fb_text})
-                    _fb_msgs.append({"role": "user",
-                                    "content": "不要调用工具。请直接用中文总结以上工具结果。"})
-                    msg = brain.chat(_fb_msgs, [])
-                    _fb_text = (msg.get("content") or "").strip()
-                reply = (_strip_dsml_markup(_fb_text) or "（我没有得到结果）")
-                messages.append({"role": "assistant", "content": reply})
-                if stream_cb:
-                    stream_cb(reply)
-                if tts_worker is not None and not reply_fed[0]:
-                    tts_worker.feed(reply)
-                    reply_fed[0] = True
-                break
+            reply = (_strip_dsml_markup(_fb_text) or "（我没有得到结果）")
+            messages.append({"role": "assistant", "content": reply})
+            if stream_cb:
+                stream_cb(reply)
+            if tts_worker is not None and not reply_fed[0]:
+                tts_worker.feed(reply)
+                reply_fed[0] = True
         print(f"助手: {reply}", flush=True)
         log_event("reply", brain=BRAIN_NAME["name"], text=reply,
                   total_s=round(time.time() - t_start, 1))
@@ -11834,6 +11858,13 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
     """托管 os1-her 原版界面（构建产物），并暴露本机语音接口（需令牌）。"""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import parse_qs, urlparse
+    try:
+        from web_ui_patch import ensure_web_ui_patched
+        _patched = ensure_web_ui_patched(OS1_DIST)
+        if _patched:
+            print(f"[UI] 已应用前端语音打断补丁: {_patched}", flush=True)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[UI] 前端补丁失败: {_exc}", flush=True)
 
     auth_token = load_ui_token(token)
 

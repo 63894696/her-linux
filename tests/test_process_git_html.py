@@ -1018,3 +1018,13 @@ def test_process_health_reports_alive(tmp_path):
         assert "alive=True" in h
     finally:
         vo.t_stop_process(pid)
+
+def test_read_file_offset_and_truncation_hint(tmp_path):
+    path = tmp_path / "long.txt"
+    path.write_text("0123456789" * 100, encoding="utf-8")
+    first = vo.t_read_file(str(path), offset=0, max_chars=500)
+    assert "内容已截断" in first
+    assert "offset=500" in first
+    second = vo.t_read_file(str(path), offset=500, max_chars=500)
+    assert "内容已截断" not in second
+    assert second == "0123456789" * 50

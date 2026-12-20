@@ -39,3 +39,14 @@ def test_dedupe_merges_same_name(tmp_path, monkeypatch):
     merged = a.dedupe_skills()
     assert len(a.load_skills()) == 1
     assert len(merged) >= 1
+
+def test_dedupe_merges_empty_tools_and_all_passed(tmp_path, monkeypatch):
+    monkeypatch.setattr(a, "SKILLS_DIR", tmp_path / "skills")
+    monkeypatch.setattr(a, "CANDIDATES_DIR", tmp_path / "skills" / "candidates")
+    monkeypatch.setattr(a, "INDEX_FILE", tmp_path / "skills" / "index.json")
+    a._ensure_dir()
+    _write_skill(tmp_path / "skills" / "a.md", "bench", ["bench"], [])
+    _write_skill(tmp_path / "skills" / "b.md", "other", ["bench"], [])
+    merged = a.dedupe_skills()
+    assert len(a.load_skills()) == 1
+    assert len(merged) >= 1

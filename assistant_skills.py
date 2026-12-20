@@ -217,8 +217,17 @@ def _write_skill(path, meta: dict, body: str) -> None:
     Path(path).write_text("\n".join(lines), encoding="utf-8")
 
 
-def merge_skills(skill_ids: list[str]) -> str | None:
-    skills = {s["id"]: s for s in load_skills()}
+def _has_steps(card: dict[str, Any]) -> bool:
+    steps = card.get("steps") or []
+    if isinstance(steps, str):
+        steps = [steps]
+    return any(str(s).strip() for s in steps)
+
+
+def _merge_in(skill_ids: list[str], candidate: bool = False) -> str | None:
+    loader = load_candidates if candidate else load_skills
+    directory = CANDIDATES_DIR if candidate else SKILLS_DIR
+    skills = {s["id"]: s for s in loader()}
     picked = [skills[i] for i in skill_ids if i in skills]
     if len(picked) < 2:
         return None
@@ -250,55 +259,64 @@ def merge_skills(skill_ids: list[str]) -> str | None:
         "version": max((int(s.get("version", 1) or 1) for s in picked), default=1),
         "usage": sum(int(s.get("usage", 0) or 0) for s in picked),
         "last_result": picked[-1].get("last_result", ""),
-        "passed": any(bool(s.get("passed")) for s in picked),
+        "passed": all(bool(s.get("passed")) for s in picked),
     }
     body = "\n\n".join(b for b in bodies if b)
-    target = SKILLS_DIR / f"{new_id}.md"
+    target = directory / f"{new_id}.md"
     _write_skill(target, new_meta, body)
-    target_path = SKILLS_DIR / f"{new_id}.md"
     for s in picked[1:]:
         try:
             p = Path(s["path"])
-            if p != target_path:
+            if p != target:
                 p.unlink(missing_ok=True)
         except OSError:
             pass
-    rebuild_index()
+    if not candidate:
+        rebuild_index()
     return new_id
 
 
-def dedupe_skills() -> list[str]:
-    skills = load_skills()
+def merge_skills(skill_ids: list[str]) -> str | None:
+    return _merge_in(skill_ids, candidate=False)
+
+
+def _dedupe_dir(candidate: bool) -> list[str]:
+    loader = load_candidates if candidate else load_skills
     merged_ids: list[str] = []
+    skills = loader()
     groups: dict[str, list[str]] = {}
     for s in skills:
-        key = _normalize_name(s.get("name") or s["id"])
+        key = _normalize_name(s.get("name") or s.get("scenario") or s["id"])
         groups.setdefault(key, []).append(s["id"])
-    for key, ids in groups.items():
+    for ids in groups.values():
         if len(ids) > 1:
-            new_id = merge_skills(ids)
+            new_id = _merge_in(ids, candidate=candidate)
             if new_id:
                 merged_ids.append(new_id)
-    skills = load_skills()
-    i = 0
-    while i < len(skills):
-        j = i + 1
-        while j < len(skills):
-            a, b = skills[i], skills[j]
-            if (_jaccard(a.get("triggers", []), b.get("triggers", [])) >= 0.6
-                    and set(a.get("tools", [])) & set(b.get("tools", []))):
-                new_id = merge_skills([a["id"], b["id"]])
+    restarted = True
+    while restarted:
+        restarted = False
+        skills = loader()
+        for i in range(len(skills)):
+            for j in range(i + 1, len(skills)):
+                a, b = skills[i], skills[j]
+                if _jaccard(a.get("triggers", []), b.get("triggers", [])) < 0.6:
+                    continue
+                ta, tb = set(a.get("tools") or []), set(b.get("tools") or [])
+                if ta and tb and not (ta & tb):
+                    continue
+                new_id = _merge_in([a["id"], b["id"]], candidate=candidate)
                 if new_id:
                     merged_ids.append(new_id)
-                    skills = load_skills()
-                    i = 0
+                    restarted = True
                     break
-            j += 1
-        else:
-            i += 1
-            continue
-        break
+            if restarted:
+                break
     return merged_ids
+
+
+def dedupe_skills() -> list[str]:
+    return _dedupe_dir(False) + _dedupe_dir(True)
 
 
 def load_index() -> dict[str, list[str]]:
@@ -390,13 +408,11 @@ def record_task_skill(goal: str, status: str, steps: int = 0,
         "usage": int(existing.get("usage", 0)),
         "last_result": str(status or "")[:80],
         "last_note": str(note or "")[:500],
-        "passed": bool(passed if "passed" not in existing else (existing.get("passed") or passed)),
+        "passed": bool(passed),
         "last_updated": now,
         "created": existing.get("created", now),
         "step_count": int(steps or 0),
     }
-    if passed:
-        card["passed"] = True
     # Candidate review gate: new/updated skills go to candidates first.
     _write_card(card, candidate=True)
 
@@ -411,12 +427,15 @@ def approve_skill(candidate_id: str) -> bool:
         return False
     if not isinstance(card, dict) or not card.get("id"):
         return False
+    if not card.get("passed") or not _has_steps(card):
+        return False
     card["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
     _write_card(card, candidate=False)
     try:
         src.unlink()
     except OSError:
         pass
+    dedupe_skills()
     rebuild_index()
     return True
 
@@ -442,6 +461,8 @@ def set_formal_skill_passed(skill_id: str, passed: bool) -> bool:
     except OSError:
         return False
     if not isinstance(card, dict) or not card.get("id"):
+        return False
+    if passed and not _has_steps(card):
         return False
     card["passed"] = bool(passed)
     card["last_updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
