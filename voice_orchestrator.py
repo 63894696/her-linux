@@ -4315,7 +4315,8 @@ def prepare_cua_click(x: int = None, y: int = None, window: str = "",
         except (TypeError, ValueError):
             return "需要 element（控件名）、格子编号（如 B3）或整数 x/y 坐标。"
     action_id = f"cua_{int(time.time() * 1000)}"
-    draft = {"kind": "click", "window": window, "element": element}
+    draft = {"kind": "click", "window": window, "element": element,
+            "maximize": bool(maximize)}
     if element:
         lines = [f"操作：点击控件「{element}」"]
     else:
@@ -4343,10 +4344,13 @@ def prepare_cua_click(x: int = None, y: int = None, window: str = "",
     return "已准备点击操作，等待用户确认。请让用户确认执行，不要说已经完成。"
 
 
-def prepare_cua_type(text, window="", element="", replace=False):
+def prepare_cua_type(text, window="", element="", replace=False,
+                    maximize: bool = False):
     text = str(text) if text else ""
     window = str(window).strip() if window else ""
     element = str(element).strip() if element else ""
+    if window and maximize:
+        _maximize_window(window)
     if len(text) > 2000:
         return "输入内容过长（上限 2000 字符）"
     if not text:
@@ -4355,7 +4359,8 @@ def prepare_cua_type(text, window="", element="", replace=False):
         return "指定输入框时需要同时指定 window（窗口标题子串）。"
     action_id = f"cua_{int(time.time() * 1000)}"
     draft = {"kind": "type", "text": text, "window": window,
-             "element": element, "replace": bool(replace)}
+             "element": element, "replace": bool(replace),
+             "maximize": bool(maximize)}
     PENDING_CUA[action_id] = draft
     lines = [f"操作：输入 {len(text)} 个字符",
              f"内容：{text[:200]}"]
@@ -4385,9 +4390,90 @@ def t_computer_click(x: int = None, y: int = None, window: str = "",
     return prepare_cua_click(x, y, window, element, cell, maximize)
 
 
-def t_computer_type(text, window="", element="", replace=False):
-    return prepare_cua_type(text, window, element, replace)
+def t_computer_type(text, window="", element="", replace=False,
+                    maximize: bool = False):
+    return prepare_cua_type(text, window, element, replace, maximize)
 
+
+def execute_cua_draft(draft: dict) -> str:
+    """执行已确认的本地电脑操作（点击/输入）。"""
+    if not CUA_STATE.get("connected"):
+        raise RuntimeError("电脑操作已撤销")
+    kind = str((draft or {}).get("kind") or "").strip()
+    window = str((draft or {}).get("window") or "").strip()
+    maximize = bool((draft or {}).get("maximize"))
+    if window and maximize:
+        _maximize_window(window)
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        raise RuntimeError("未找到 xdotool")
+    env = _gui_env()
+    if kind == "click":
+        element = str((draft or {}).get("element") or "").strip()
+        x = (draft or {}).get("x")
+        y = (draft or {}).get("y")
+        if element and (x is None or y is None):
+            # 尽力定位：按窗口标题点击其中心
+            try:
+                out = subprocess.run([xdotool, "search", "--name", element],
+                                     env=env, capture_output=True, text=True,
+                                     timeout=10)
+                ids = [i for i in (out.stdout or "").split() if i.strip()]
+                if ids:
+                    geo = subprocess.run([xdotool, "getwindowgeometry", ids[0]],
+                                         env=env, capture_output=True, text=True,
+                                         timeout=10)
+                    m = re.search(r"Position:\s*(\d+),(\d+)", geo.stdout or "")
+                    s = re.search(r"Geometry:\s*(\d+)x(\d+)", geo.stdout or "")
+                    if m and s:
+                        x = int(m.group(1)) + int(s.group(1)) // 2
+                        y = int(m.group(2)) + int(s.group(2)) // 2
+            except Exception:
+                pass
+        if x is None or y is None:
+            raise ValueError("缺少点击坐标")
+        xi, yi = int(x), int(y)
+        if window:
+            try:
+                subprocess.run([xdotool, "search", "--name", window,
+                                "windowactivate", "--sync"],
+                               env=env, capture_output=True, timeout=10)
+            except Exception:
+                pass
+        subprocess.run([xdotool, "mousemove", "--sync", str(xi), str(yi)],
+                       env=env, check=True, timeout=10)
+        subprocess.run([xdotool, "click", "1"], env=env, check=True, timeout=10)
+        cua_activity("点击", f"({xi}, {yi})")
+        return f"已点击 ({xi}, {yi})"
+    if kind == "type":
+        text = str((draft or {}).get("text") or "")
+        if not text:
+            raise ValueError("输入内容为空")
+        if len(text) > 2000:
+            raise ValueError("输入内容过长")
+        if window:
+            try:
+                subprocess.run([xdotool, "search", "--name", window,
+                                "windowactivate", "--sync"],
+                               env=env, capture_output=True, timeout=10)
+            except Exception:
+                pass
+        if (draft or {}).get("replace"):
+            try:
+                subprocess.run([xdotool, "key", "--clearmodifiers", "ctrl+a"],
+                               env=env, capture_output=True, timeout=10)
+                subprocess.run([xdotool, "key", "--clearmodifiers", "BackSpace"],
+                               env=env, capture_output=True, timeout=10)
+            except Exception:
+                pass
+        proc = subprocess.run([xdotool, "type", "--delay", "20", "--file", "-"],
+                              env=env, input=text.encode("utf-8"),
+                              capture_output=True, timeout=30)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or b"").decode("utf-8", "replace")[-120:])
+        cua_activity("输入", f"{len(text)} 个字符")
+        return f"已输入 {len(text)} 个字符"
+    raise ValueError(f"未知操作类型：{kind}")
 
 
 
@@ -9258,6 +9344,12 @@ def _coerce_tool_args(tool_name: str, args: any) -> any:
     return out
 
 
+def _prepare_tool_args(tool_name: str, args: any) -> any:
+    """统一做别名映射与类型转换，简化工具调用前处理。"""
+    args = _normalize_tool_args(tool_name, args)
+    return _coerce_tool_args(tool_name, args)
+
+
 def t_call_tool(name: str, args: any = None) -> str:
     """通过统一入口调用任意已注册工具，避免工具数量超限。"""
     tool_name = str(name or "").strip()
@@ -9273,8 +9365,7 @@ def t_call_tool(name: str, args: any = None) -> str:
         args = {}
     if not isinstance(args, dict):
         return "args 必须是 JSON 对象"
-    args = _normalize_tool_args(tool_name, args)
-    args = _coerce_tool_args(tool_name, args)
+    args = _prepare_tool_args(tool_name, args)
     if MODE["name"] == "offline" and tool_name in CLOUD_TOOLS:
         return f"离线模式已开启，{tool_name} 需要联网，已跳过"
     try:

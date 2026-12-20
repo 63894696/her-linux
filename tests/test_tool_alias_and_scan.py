@@ -68,6 +68,26 @@ def test_coerce_tool_args_converts_strings():
     assert out2["grid"] is True
 
 
+def test_maximize_window_no_tools(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda x: None)
+    vo._maximize_window("Some Window")
+
+
+def test_her_maximize_window_calls_ssh(monkeypatch):
+    calls = []
+    monkeypatch.setattr(vo, "_her_desktop_ssh", lambda script, timeout=10: calls.append(script))
+    vo._her_maximize_window("App")
+    assert calls and "App" in calls[0]
+
+
+def test_execute_cua_draft_requires_xdotool(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda x: None)
+    try:
+        vo.execute_cua_draft({"kind": "click", "x": 1, "y": 2})
+    except RuntimeError as exc:
+        assert "xdotool" in str(exc)
+
+
 def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
     monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
     ui = tmp_path / "ui"
