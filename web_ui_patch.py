@@ -68,9 +68,7 @@ def _patch_chip_wait(text: str) -> tuple[str, bool]:
         window = text[start:idx]
         if "i<50&&" in window and "setTimeout(q,20)" in window:
             return text, False
-        m = None
-        for m in pattern.finditer(window):
-            pass
+        m = pattern.search(window)
         if m:
             var = m.group(1)
             begin = start + m.start()
@@ -89,9 +87,7 @@ def _patch_state_poll_busy(text: str) -> tuple[str, bool]:
         window = text[max(0, idx - 400):idx]
         if "`speaking`" in window and ".current!==`speaking`" in window:
             return text, False
-        m = None
-        for m in re.finditer(r"if\(!([A-Za-z_$][\w$]*)\.current\)try\{", window):
-            pass
+        m = re.search(r"if\(!([A-Za-z_$][\w$]*)\.current\)try\{", window)
         after = text[idx:idx + 500]
         state_m = re.search(
             r"([A-Za-z_$][\w$]*)\.current=[A-Za-z_$][\w$]*\.agent_state", after)

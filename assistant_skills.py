@@ -92,6 +92,7 @@ def _parse_frontmatter(text: str) -> dict[str, Any]:
     if "verify" in sections:
         meta["verify"] = "\n".join(sections["verify"]).strip()
     meta.setdefault("scenario", str(meta.get("scenario", "") or ""))
+    meta.setdefault("name", str(meta.get("name", "") or meta.get("scenario", "") or meta.get("id", "")))
     meta.setdefault("triggers", _triggers_for(meta["scenario"]))
     meta.setdefault("tools", [])
     meta.setdefault("version", 1)
@@ -102,7 +103,7 @@ def _parse_frontmatter(text: str) -> dict[str, Any]:
 
 def _dump_markdown(card: dict[str, Any]) -> str:
     front = ["---"]
-    for key in ("id", "scenario", "triggers", "tools", "version", "usage",
+    for key in ("id", "name", "scenario", "triggers", "tools", "version", "usage",
                 "last_result", "last_note", "passed", "last_updated", "created"):
         value = card.get(key)
         if isinstance(value, list):
@@ -201,7 +202,7 @@ def _jaccard(a: list, b: list) -> float:
 
 def _write_skill(path, meta: dict, body: str) -> None:
     lines = ["---"]
-    for key in ("id", "name", "scenario", "triggers", "tools", "version", "usage", "last_result", "passed"):
+    for key in ("id", "name", "scenario", "triggers", "tools", "version", "usage", "last_result", "last_note", "passed", "preconditions", "last_used", "last_updated", "created"):
         if key in meta:
             val = meta[key]
             if isinstance(val, list):
@@ -290,6 +291,8 @@ def _dedupe_dir(candidate: bool) -> list[str]:
     groups: dict[str, list[str]] = {}
     for s in skills:
         key = _normalize_name(s.get("name") or s["id"])
+        if not key:
+            continue
         groups.setdefault(key, []).append(s["id"])
     for ids in groups.values():
         if len(ids) > 1:
@@ -400,6 +403,7 @@ def record_task_skill(goal: str, status: str, steps: int = 0,
     step_list = [str(h)[:200] for h in (history or [])[-12:]]
     card = {
         "id": sid,
+        "name": existing.get("name") or scenario,
         "scenario": scenario,
         "triggers": existing.get("triggers") or _triggers_for(scenario),
         "tools": existing.get("tools", []),
