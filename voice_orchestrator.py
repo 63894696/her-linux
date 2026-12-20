@@ -1954,6 +1954,47 @@ def t_search_conversation(query: str = "", limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def scan_tool_failures(events_path: str = "") -> str:
+    """扫描 events.jsonl，汇总工具调用失败次数，便于提前发现问题。"""
+    import json as _json
+    import os as _os
+    if not events_path:
+        events_path = _os.path.join(RUN_DIR, "events.jsonl")
+    if not _os.path.isfile(events_path):
+        return f"未找到事件日志: {events_path}"
+    stats = {}
+    total = 0
+    with open(events_path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = _json.loads(line)
+            except ValueError:
+                continue
+            if obj.get("event") != "tool_result":
+                continue
+            total += 1
+            tool = str(obj.get("tool") or "unknown")
+            ok = bool(obj.get("ok", True))
+            entry = stats.setdefault(tool, {"ok": 0, "fail": 0})
+            if ok:
+                entry["ok"] += 1
+            else:
+                entry["fail"] += 1
+    if not stats:
+        return "事件日志中没有工具调用记录"
+    lines = [f"工具调用总计 {total} 次："]
+    for tool, entry in sorted(stats.items(),
+                             key=lambda kv: kv[1]["fail"], reverse=True):
+        lines.append(f"- {tool}: 成功 {entry['ok']}，失败 {entry['fail']}")
+    top = max(stats.items(), key=lambda kv: kv[1]["fail"])
+    if top[1]["fail"]:
+        lines.append(f"失败最多：{top[0]}（{top[1]['fail']} 次）")
+    return "\n".join(lines)
+
+
 def t_recall_memory(query: str = "") -> str:
     items = load_memories()
     if not items:
@@ -8939,6 +8980,62 @@ except Exception:
             return "辩论功能暂不可用"
 
 
+TOOL_ARG_ALIASES = {
+    "remember": {"summary": ["content", "text", "info", "message", "fact",
+                             "value", "memory", "note"],
+                 "detail": ["details", "description", "extra", "note_detail"],
+                 "category": ["type", "kind", "class", "cat"]},
+    "search_files": {"query": ["q", "text", "keyword", "name", "pattern",
+                              "filename", "file"],
+                     "limit": ["n", "count", "max", "max_results"]},
+    "read_file": {"path": ["file", "file_path", "filename", "filepath", "p"],
+                  "offset": ["start", "skip"],
+                  "max_chars": ["limit", "max", "max_length", "chars"]},
+    "run_command": {"command": ["cmd", "script", "bash", "line", "code"]},
+    "recall_memory": {"query": ["q", "text", "keyword", "search"]},
+    "inbox_add": {"sender": ["from", "source", "author"],
+                  "subject": ["title"],
+                  "snippet": ["text", "content", "body", "message", "note"],
+                  "category": ["type", "kind"],
+                  "vip": ["important"],
+                  "keeper_score": ["score"]},
+    "show_canvas": {"title": ["name", "heading"],
+                    "subtitle": ["desc", "description"],
+                    "items": ["options", "list", "cards", "data"]},
+    "mail_send": {"to": ["recipient", "email", "address"],
+                  "subject": ["title"],
+                  "text": ["body", "content", "message"]},
+    "mail_reply": {"to": ["recipient", "email", "address"],
+                   "subject": ["title"],
+                   "text": ["body", "content", "message"]},
+    "open_url": {"url": ["link", "href", "address", "website", "uri"]},
+    "write_file": {"path": ["file", "file_path", "filename", "filepath"],
+                   "content": ["text", "body", "data"],
+                   "append": ["mode", "append_mode"]},
+}
+
+
+def _normalize_tool_args(tool_name: str, args: any) -> any:
+    """把 LLM 常用的别名参数名映射到工具正式参数名，避免参数错误。"""
+    if not isinstance(args, dict):
+        return args
+    aliases = TOOL_ARG_ALIASES.get(str(tool_name or "").strip(), {})
+    out = dict(args)
+    # 先按别名表映射
+    for canonical, alt_names in aliases.items():
+        if out.get(canonical) in (None, ""):
+            for alt in alt_names:
+                if alt in out and out.get(alt) not in (None, ""):
+                    out[canonical] = out.pop(alt)
+                    break
+        else:
+            # canonical 已存在时，仍移除别名键，避免多余 kwargs
+            for alt in alt_names:
+                out.pop(alt, None)
+    # 通用：如果只剩一个别名键且工具只有一个正式参数，尽力映射
+    return out
+
+
 def t_call_tool(name: str, args: any = None) -> str:
     """通过统一入口调用任意已注册工具，避免工具数量超限。"""
     tool_name = str(name or "").strip()
@@ -8954,6 +9051,7 @@ def t_call_tool(name: str, args: any = None) -> str:
         args = {}
     if not isinstance(args, dict):
         return "args 必须是 JSON 对象"
+    args = _normalize_tool_args(tool_name, args)
     if MODE["name"] == "offline" and tool_name in CLOUD_TOOLS:
         return f"离线模式已开启，{tool_name} 需要联网，已跳过"
     try:
@@ -10623,7 +10721,10 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                 if tool_cb:
                     tool_cb(name, args)
                 _t0 = time.time()
-                log_event("tool_call", tool=name, arg_keys=list((args or {}).keys()))
+                _log_tool = (args.get("name") if (name == "call_tool"
+                             and isinstance(args, dict)) else name) or name
+                log_event("tool_call", tool=_log_tool,
+                          arg_keys=list((args or {}).keys()))
                 if MODE["name"] == "offline" and name in CLOUD_TOOLS:
                     result = f"离线模式已开启，{name} 需要联网，已跳过"
                 elif not runner:
@@ -10636,7 +10737,7 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                     except Exception as exc:  # noqa: BLE001
                         result = (f"工具 {name} 调用失败："
                                   f"{type(exc).__name__}: {str(exc)[:160]}")
-                log_event("tool_result", tool=name,
+                log_event("tool_result", tool=_log_tool,
                           ms=round((time.time() - _t0) * 1000),
                           ok=not str(result).startswith(("工具 ", "未知工具", "离线模式")))
                 print(f"  [工具] {name}({json.dumps(args, ensure_ascii=False)[:120]})")
