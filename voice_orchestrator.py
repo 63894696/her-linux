@@ -181,8 +181,8 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    computer_click(cell="B3") 这类格子编号点击；点击和输入只生成待确认动作，
    确认后才执行；不允许操作未列出的程序。
    用户说“别动我电脑”用 computer_control 的 disable。
-   远端“她自己的电脑”（100.96.123.58 的虚拟桌面）用 her_computer_screenshot /
-   her_computer_click(x,y,button,clicks) / her_computer_type(text) /
+   远端“她自己的电脑”（100.96.123.58 的虚拟桌面）用 her_computer_screenshot(grid=true,window=...,maximize=true) /
+   her_computer_click(x,y,button,clicks,cell="B3",window=...,maximize=true) / her_computer_type(text) /
    her_computer_key(key，如 Return、ctrl+l) / her_computer_windows /
    her_computer_ui(window) / her_computer_scroll(direction,amount,x,y) /
    her_computer_drag(x1,y1,x2,y2) / her_computer_rollback() /
@@ -418,7 +418,10 @@ TOOLS = [{
         "description": "截取用户主屏幕并保存为 PNG，返回文件路径。grid=true 时叠加带字母/数字编号的辅助线。",
         "parameters": {"type": "object", "properties": {
             "grid": {"type": "boolean",
-                     "description": "是否叠加带编号的横竖辅助线"}},
+                     "description": "是否叠加带编号的横竖辅助线"},
+            "window": {"type": "string", "description": "窗口标题子串"},
+            "maximize": {"type": "boolean",
+                         "description": "截图前是否最大化该窗口"}},
             "required": []},
     },
 }, {
@@ -536,7 +539,9 @@ TOOLS = [{
             "x": {"type": "integer"},
             "y": {"type": "integer"},
             "cell": {"type": "string",
-                     "description": "网格编号，如 A1、B3；需先用带网格截图"}},
+                     "description": "网格编号，如 A1、B3；需先用带网格截图"},
+            "maximize": {"type": "boolean",
+                         "description": "点击前是否最大化目标窗口"}},
             "required": []},
     },
 }, {
@@ -4109,6 +4114,57 @@ def t_computer_windows() -> str:
 
 GRID_SIZE = 100
 LAST_SCREENSHOT_SIZE = {"width": 0, "height": 0, "path": ""}
+LAST_HER_SCREENSHOT_SIZE = {"width": 0, "height": 0, "path": ""}
+
+
+def _maximize_window(window: str) -> None:
+    """可选地聚焦并最大化本地窗口，失败时静默。"""
+    title = str(window or "").strip()
+    if not title:
+        return
+    if os.name == "nt":
+        ps = ("$w = Get-Process | Where-Object {$_.MainWindowTitle -like '*" +
+              title.replace("'", "''") + "*'} | Select-Object -First 1; "
+              "if ($w) { $sig = '[DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd,int nCmdShow);'; "
+              "Add-Type -MemberDefinition $sig -Name W -Namespace U; "
+              "[U.W]::ShowWindow($w.MainWindowHandle,3) | Out-Null }")
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden",
+                            "-Command", ps], capture_output=True, timeout=10)
+        except Exception:
+            pass
+        return
+    wmctrl = shutil.which("wmctrl")
+    xdotool = shutil.which("xdotool")
+    if wmctrl:
+        try:
+            subprocess.run([wmctrl, "-r", title, "-b", "add,maximized_vert,maximized_horz"],
+                           env=_gui_env(), capture_output=True, timeout=10)
+            return
+        except Exception:
+            pass
+    if xdotool:
+        try:
+            subprocess.run([xdotool, "search", "--name", title, "windowactivate",
+                            "--sync", "windowstate", "--add", "MAXIMIZED"],
+                           env=_gui_env(), capture_output=True, timeout=10)
+        except Exception:
+            pass
+
+
+def _her_maximize_window(window: str) -> None:
+    title = str(window or "").strip()
+    if not title:
+        return
+    import shlex as _shlex
+    script = (f"wmctrl -r {_shlex.quote(title)} -b add,maximized_vert,maximized_horz "
+              "2>/dev/null || xdotool search --name "
+              f"{_shlex.quote(title)} windowactivate --sync windowstate --add MAXIMIZED "
+              "2>/dev/null\n")
+    try:
+        _her_desktop_ssh(script, timeout=10)
+    except Exception:
+        pass
 
 
 def _cell_to_xy(cell: str, width: int, height: int):
@@ -4168,9 +4224,12 @@ def _draw_grid_overlay(path: str) -> str:
     return grid_path
 
 
-def t_computer_screenshot(grid: bool = False) -> str:
+def t_computer_screenshot(grid: bool = False, window: str = "",
+                          maximize: bool = False) -> str:
     if not CUA_STATE["connected"]:
         return "电脑操作已撤销，需要重新启用"
+    if window and maximize:
+        _maximize_window(window)
     os.makedirs(CUA_DIR, exist_ok=True)
     path = os.path.join(CUA_DIR, f"screen_{int(time.time())}.png")
     if os.name == "nt":
@@ -4232,10 +4291,13 @@ def t_computer_screenshot(grid: bool = False) -> str:
 
 
 def prepare_cua_click(x: int = None, y: int = None, window: str = "",
-                      element: str = "", cell: str = ""):
+                      element: str = "", cell: str = "",
+                      maximize: bool = False):
     element = str(element).strip() if element else ""
     window = str(window).strip() if window else ""
     cell = str(cell).strip() if cell else ""
+    if window and maximize:
+        _maximize_window(window)
     if element and not window:
         return "按控件名点击需要同时指定 window（窗口标题子串）。"
     if cell:
@@ -4318,8 +4380,9 @@ def prepare_cua_type(text, window="", element="", replace=False):
 
 
 def t_computer_click(x: int = None, y: int = None, window: str = "",
-                     element: str = "", cell: str = ""):
-    return prepare_cua_click(x, y, window, element, cell)
+                     element: str = "", cell: str = "",
+                     maximize: bool = False):
+    return prepare_cua_click(x, y, window, element, cell, maximize)
 
 
 def t_computer_type(text, window="", element="", replace=False):
@@ -4476,21 +4539,56 @@ def _her_computer_capture() -> tuple[str, str]:
     return path, ""
 
 
-def t_her_computer_screenshot() -> str:
+def t_her_computer_screenshot(grid: bool = False, window: str = "",
+                              maximize: bool = False) -> str:
     if not _her_permission_allowed("observe"):
         return "FAIL 权限不足：缺少 observe 范围"
+    if window and maximize:
+        _her_maximize_window(window)
     path, err = _her_computer_capture()
-    return err if err else f"远端桌面截图已保存：{path}"
+    if err:
+        return err
+    try:
+        from PIL import Image
+        with Image.open(path) as _im:
+            LAST_HER_SCREENSHOT_SIZE["width"] = _im.width
+            LAST_HER_SCREENSHOT_SIZE["height"] = _im.height
+            LAST_HER_SCREENSHOT_SIZE["path"] = path
+    except Exception:
+        pass
+    if grid:
+        try:
+            grid_path = _draw_grid_overlay(path)
+            LAST_HER_SCREENSHOT_SIZE["path"] = grid_path
+            her_desktop_activity("截屏", grid_path)
+            return f"远端桌面带网格截图已保存：{grid_path}"
+        except Exception as exc:  # noqa: BLE001
+            return f"远端桌面截图已保存：{path}（网格生成失败：{str(exc)[:80]}）"
+    her_desktop_activity("截屏", path)
+    return f"远端桌面截图已保存：{path}"
 
 
-def t_her_computer_click(x=None, y=None, button=1, clicks=1) -> str:
+def t_her_computer_click(x: int = None, y: int = None, button: int = 1,
+                         clicks: int = 1, cell: str = "", window: str = "",
+                         maximize: bool = False) -> str:
     if not _her_permission_allowed("act"):
         return "FAIL 权限不足：缺少 act 范围"
+    if window and maximize:
+        _her_maximize_window(window)
+    cell = str(cell or "").strip()
+    if cell:
+        if not LAST_HER_SCREENSHOT_SIZE.get("width"):
+            t_her_computer_screenshot()
+        xy = _cell_to_xy(cell, LAST_HER_SCREENSHOT_SIZE.get("width", 0),
+                         LAST_HER_SCREENSHOT_SIZE.get("height", 0))
+        if xy is None:
+            return "FAIL 无效的格子坐标，格式如 B3"
+        x, y = xy
     try:
         xi = int(x)
         yi = int(y)
     except (TypeError, ValueError):
-        return "FAIL 需要整数 x/y 坐标"
+        return "FAIL 需要整数 x/y 坐标或格子编号"
     ax, ay = xi, yi
     if not (0 <= ax <= 4096 and 0 <= ay <= 4096):
         return "FAIL 坐标超出范围"
