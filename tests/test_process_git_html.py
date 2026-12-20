@@ -14,7 +14,8 @@ import voice_orchestrator as vo
 
 
 @pytest.fixture(autouse=True)
-def clean_bg():
+def clean_bg(monkeypatch):
+    monkeypatch.setattr(vo, "_UI_ACTIVE", {"on": False})
     with vo._BG_LOCK:
         vo._BG_PROCS.clear()
     yield

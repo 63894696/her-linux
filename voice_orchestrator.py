@@ -180,7 +180,8 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    需要连续完成一个桌面任务时，用 her_computer_task(goal, max_steps) 跑
    观察-规划-执行-校验循环；它内部会调用上面的截图和桌面工具。
    需要立刻返回时用 her_computer_task_start(goal, max_steps) 启动后台任务，
-   用 her_computer_task_status(job_id) 查询状态；完成或需要处理时会发远端通知。
+   用 her_computer_task_status(job_id) 查询状态；完成或需要处理时会在当前对话追加告知，
+   空闲时会语音播报。后台进程结束也会在对话里追加告知。
    能靠 shell 命令和校验命令稳定完成的任务会自动走命令分支，不逐步截图；
    需要看屏幕或点坐标的任务仍走视觉循环。
    只想预览不执行用 her_computer_task(goal, dry_run=true)；
@@ -229,6 +230,7 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
     JSON/YAML 查询用 query_file；SQLite 用 sqlite_query；PDF 用 pdf_text；HTTP 用 http_request；网络用 network_check；
     列目录用 list_files；搜代码用 code_search；
     抓取原始网页用 fetch_url；后台进程用 start/read/stop/list/send/process_stats/preview；
+    后台进程结束会在当前对话追加告知，空闲时会语音播报；
     Git 用 git_status/git_diff/git_log/git_commit/git_branch/git_checkout/git_blame/git_show/git_stash/git_revert/git_worktree；
     生成网页用 write_html(markdown=true)；打开/预览用 open_file/preview_file。
     灵犀 API 统一用 lingxi_rpc(method, params)。
@@ -706,7 +708,7 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "start_process",
-        "description": "在后台启动一个 bash 命令，返回进程 ID。",
+        "description": "在后台启动一个 bash 命令，返回进程 ID；结束时会在对话里追加告知。",
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string"},
             "cwd": {"type": "string"},
@@ -3211,6 +3213,7 @@ def _bg_cleanup() -> None:
     with _BG_LOCK:
         items = list(_BG_PROCS.values())
     for info in items:
+        info["stop_requested"] = True
         proc = info.get("proc")
         if proc is not None and proc.poll() is None:
             try:
@@ -3375,7 +3378,8 @@ def t_start_process(command: str, cwd: str = "", timeout_seconds: int = 0, idle_
             "command": command, "cwd": cwd or "", "started": _time.time(),
             "last_output": _time.time(), "log_path": _lp,
             "timeout": int(timeout_seconds or 0),
-            "idle_timeout": int(idle_timeout_seconds or 0)}
+            "idle_timeout": int(idle_timeout_seconds or 0),
+            "stop_requested": False}
 
     def reader():
         try:
@@ -3398,6 +3402,13 @@ def t_start_process(command: str, cwd: str = "", timeout_seconds: int = 0, idle_
                         pass
         except Exception:  # noqa: BLE001
             pass
+        rc = None
+        try:
+            rc = proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            rc = getattr(proc, "returncode", None)
+        if not info.get("stop_requested"):
+            _bg_announce_process_done(key, info, rc)
 
     th = _th.Thread(target=reader, daemon=True)
     info["thread"] = th
@@ -3564,6 +3575,7 @@ def t_stop_process(process_id: str) -> str:
         info = _BG_PROCS.get(key)
     if not info:
         return f"没有进程 {key}"
+    info["stop_requested"] = True
     proc = info.get("proc")
     pid = getattr(proc, "pid", None) or info.get("pid")
     if proc is None:
@@ -7028,6 +7040,47 @@ def t_her_computer_confirm(approve: bool = False) -> str:
     return "已确认，但命令执行未成功：\n" + "\n".join(hist[-8:])
 
 
+def _bg_announce_process_done(key: str, info: dict, rc) -> None:
+    if not _UI_ACTIVE.get("on"):
+        return
+    command = str(info.get("command") or "").strip()
+    tail = " ".join(str(info.get("output") or "").split())[-160:]
+    state = f"退出码 {rc}" if rc is not None else "已结束"
+    text = f"后台进程 {key} 已结束（{state}）：{command[:80]}"
+    if tail:
+        text += f"。输出：{tail}"
+    try:
+        _her_announce(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _her_announce(text: str, speak: bool = True) -> str:
+    """后台任务/进程结束时，把结果追加进当前对话；空闲时语音播报。"""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()[:500]
+    if not text or not _UI_ACTIVE.get("on"):
+        return ""
+    try:
+        append_conversation_turn("", text)
+    except Exception:  # noqa: BLE001
+        pass
+    ui_set(add={"role": "assistant", "text": text})
+    spoken = False
+    speaker = ACTIVE_SPEAKER
+    if speak and speaker is not None and TURN_LOCK.acquire(blocking=False):
+        try:
+            ui_set("speaking")
+            say_local(speaker, text[:300], tts=True)
+            spoken = True
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            ui_set("idle")
+            TURN_LOCK.release()
+    log_event("bg_announce", chars=len(text), spoken=spoken)
+    return text
+
+
 def _her_bg_status_from_result(result: str) -> tuple[str, str]:
     lines = str(result or "").strip().splitlines()
     first = lines[0] if lines else ""
@@ -7103,6 +7156,14 @@ def _her_bg_worker(job_id: str, goal: str, max_steps: int) -> None:
         job = _HER_BG_TASKS.get(job_id)
         if job is not None:
             job["notify_result"] = str(notify_result)[:200]
+    summary = " ".join(text.split())[:300]
+    announce = f"{label}：{goal[:80]}"
+    if summary:
+        announce += f"。{summary}"
+    try:
+        _her_announce(announce)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def t_her_computer_task_start(goal: str, max_steps: int = 8,
@@ -10388,6 +10449,7 @@ def log_event(kind: str, **fields) -> None:
 UI_STATE = {"status": "idle", "history": [],
             "agent_line": "我在，点下面的“开始说话”，或按 Ctrl+Alt+V 开启连续对话",
             "user_line": ""}
+_UI_ACTIVE = {"on": False}
 UI_LOCK = threading.Lock()
 TURN_LOCK = threading.Lock()
 TEXT_DIALOG_LOCK = threading.Lock()
@@ -11474,10 +11536,51 @@ def bus_run_done(label: str | None = None) -> None:
             BUS["runs"][-1]["status"] = "done"
 
 
+def _bus_bg_runs() -> list[dict]:
+    """后台桌面任务和后台进程作为 running work，驱动界面 working 状态。"""
+    extra: list[dict] = []
+    try:
+        with _HER_BG_TASK_LOCK:
+            jobs = list(_HER_BG_TASKS.values())
+        for job in jobs:
+            if job.get("status") in ("running", "cancelling"):
+                extra.append({
+                    "id": f"desk_{job.get('id', '')}",
+                    "label": f"桌面任务：{str(job.get('goal') or '')[:48]}",
+                    "status": "running",
+                    "created_at": float(job.get("started_ts") or time.time()),
+                })
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        with _BG_LOCK:
+            items = list(_BG_PROCS.items())
+        for key, info in items:
+            proc = info.get("proc")
+            if proc is None:
+                alive = _pid_running(info.get("pid"))
+            else:
+                try:
+                    alive = proc.poll() is None
+                except Exception:  # noqa: BLE001
+                    alive = False
+            if alive:
+                extra.append({
+                    "id": f"bgproc_{key}",
+                    "label": f"后台进程 {key}：{str(info.get('command') or '')[:48]}",
+                    "status": "running",
+                    "created_at": float(info.get("started") or time.time()),
+                })
+    except Exception:  # noqa: BLE001
+        pass
+    return extra
+
+
 def bus_snapshot() -> dict:
     """os1-her 数据总线快照：真实填充 runs / connectors / herComputer。"""
+    bg_runs = _bus_bg_runs()
     with BUS_LOCK:
-        runs = [dict(r) for r in BUS["runs"][-8:]]
+        runs = ([dict(r) for r in BUS["runs"][-8:]] + bg_runs)[-12:]
         surface = BUS["activeSurface"]
         voice_key = BUS["voice"]
         pending = BUS.get("pendingAction")
@@ -11670,6 +11773,20 @@ def ui_set(status: str | None = None, add: dict | None = None) -> None:
                 UI_STATE["user_line"] = item.get("text", "")
             elif item.get("role") == "assistant":
                 UI_STATE["agent_line"] = item.get("text", "")
+
+
+def local_state_payload() -> dict:
+    """本机状态桥：保留 idle，前端据此区分聆听圆环与后台 working。"""
+    with UI_LOCK:
+        st = str(UI_STATE.get("status") or "idle")
+        if st not in ("idle", "listening", "thinking", "speaking"):
+            st = "idle"
+        return {
+            "agent_state": st,
+            "agent_line": UI_STATE.get("agent_line", ""),
+            "user_line": UI_STATE.get("user_line", ""),
+            "chips": ["开始说话"],
+        }
 
 
 def ui_stream_assistant(text: str) -> None:
@@ -12296,16 +12413,7 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
                     payload = json.dumps(UI_STATE, ensure_ascii=False)
                 self._send(200, payload)
             elif path.startswith("/os1/local/state"):
-                with UI_LOCK:
-                    st = UI_STATE["status"]
-                    payload = json.dumps({
-                        "agent_state": st if st in ("listening", "thinking", "speaking")
-                        else "listening",
-                        "agent_line": UI_STATE.get("agent_line", ""),
-                        "user_line": UI_STATE.get("user_line", ""),
-                        # 复用原版 SayChips 作为说话入口（点击即开始一轮录音）
-                        "chips": ["开始说话"],
-                    }, ensure_ascii=False)
+                payload = json.dumps(local_state_payload(), ensure_ascii=False)
                 self._send(200, payload)
             elif path.startswith("/os1/state"):
                 self._send(200, json.dumps(bus_snapshot(), ensure_ascii=False))
@@ -12748,6 +12856,7 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
 
     srv = LocalServer(("127.0.0.1", port), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    _UI_ACTIVE["on"] = True
     kind = "os1-her 原版界面" if os.path.isdir(OS1_DIST) else "简易界面（os1 dist 未构建）"
     print(f"对话界面({kind}): http://127.0.0.1:{port}/?token={auth_token}", flush=True)
     print(f"访问令牌已保存: {os.path.join(RUN_DIR, 'ui_token.txt')}", flush=True)

@@ -12,6 +12,11 @@ Fixes:
    pausing, so the speaking promise resolves and the UI does not freeze.
 2. Clicking "开始说话" while speaking waits up to 1s for the previous turn
    flag to clear instead of returning early.
+3. The local state poll keeps running while waiting for a PTT/text response
+   (but pauses during audio playback), so server ``listening`` and
+   ``thinking`` state changes reach the ring.
+4. ``listening`` takes priority over background ``working``, so recording
+   shows the listening ring while background jobs keep running.
 """
 from __future__ import annotations
 
@@ -68,19 +73,59 @@ def _patch_chip_wait(text: str) -> tuple[str, bool]:
     return text, False
 
 
+def _patch_state_poll_busy(text: str) -> tuple[str, bool]:
+    marker = "/os1/local/state"
+    idx = text.find(marker)
+    while idx >= 0:
+        window = text[max(0, idx - 400):idx]
+        if "`speaking`" in window and ".current!==`speaking`" in window:
+            return text, False
+        m = None
+        for m in re.finditer(r"if\(!([A-Za-z_$][\w$]*)\.current\)try\{", window):
+            pass
+        after = text[idx:idx + 500]
+        state_m = re.search(
+            r"([A-Za-z_$][\w$]*)\.current=[A-Za-z_$][\w$]*\.agent_state", after)
+        if m and state_m:
+            busy = m.group(1)
+            state_var = state_m.group(1)
+            start = max(0, idx - 400) + m.start()
+            old = f"if(!{busy}.current)"
+            new = f"if(!{busy}.current||{state_var}.current!==`speaking`)"
+            if text[start:start + len(old)] == old:
+                return text[:start] + new + text[start + len(old):], True
+        idx = text.find(marker, idx + 1)
+    return text, False
+
+
+def _patch_ring_order(text: str) -> tuple[str, bool]:
+    pattern = re.compile(
+        r"([A-Za-z_$][\w$]*)===`thinking`\?`thinking`:"
+        r"([A-Za-z_$][\w$]*\.some\(e=>e\.status===`running`\)\?`working`:`listening`)")
+    m = pattern.search(text)
+    if not m:
+        return text, False
+    var = m.group(1)
+    repl = (f"{var}===`thinking`?`thinking`:"
+            f"{var}===`listening`?`listening`:{m.group(2)}")
+    return text[:m.start()] + repl + text[m.end():], True
+
+
 def patch_bundle(path: str) -> bool:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         text = fh.read()
     original = text
     text, changed1 = _patch_stop_speaking(text)
     text, changed2 = _patch_chip_wait(text)
+    text, changed3 = _patch_state_poll_busy(text)
+    text, changed4 = _patch_ring_order(text)
     if text == original:
         return False
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
     os.replace(tmp, path)
-    return bool(changed1 or changed2)
+    return bool(changed1 or changed2 or changed3 or changed4)
 
 
 def ensure_web_ui_patched(dist_dir: str) -> list[str]:

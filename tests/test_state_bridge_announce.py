@@ -1,0 +1,253 @@
+"""Background completion announcements and local UI state bridge."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import sys
+import threading
+import time
+import types
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import voice_orchestrator as vo
+
+
+class _FakeSpeaker:
+    def __init__(self):
+        self.said = []
+        self.statuses = []
+
+    def say(self, text):
+        self.said.append(text)
+        self.statuses.append(vo.UI_STATE.get("status"))
+
+
+def _setup_announce(monkeypatch, tmp_path, *, speaker=None):
+    monkeypatch.setattr(vo, "_UI_ACTIVE", {"on": True})
+    monkeypatch.setattr(vo, "UI_STATE", {
+        "status": "idle", "history": [], "agent_line": "", "user_line": ""})
+    monkeypatch.setattr(vo, "CONVERSATION_TURNS_FILE",
+                        str(tmp_path / "conversation_turns.json"))
+    monkeypatch.setattr(vo, "TURN_LOCK", threading.Lock())
+    monkeypatch.setattr(vo, "ACTIVE_SPEAKER", speaker)
+    monkeypatch.setattr(vo, "set_mic_muted", lambda _muted: None)
+
+
+def test_announce_appends_ui_conversation_and_speaks_when_idle(monkeypatch, tmp_path):
+    speaker = _FakeSpeaker()
+    _setup_announce(monkeypatch, tmp_path, speaker=speaker)
+
+    text = vo._her_announce("桌面任务完成：后台任务。任务完成（1步）：后台完成")
+
+    assert text
+    assert speaker.said and "桌面任务完成" in speaker.said[0]
+    assert speaker.statuses == ["speaking"]
+    assert vo.UI_STATE["history"][-1]["text"] == text
+    assert vo.UI_STATE["agent_line"] == text
+    assert vo.UI_STATE["status"] == "idle"
+    turns = json.loads((tmp_path / "conversation_turns.json").read_text(encoding="utf-8"))
+    assert turns[-1]["role"] == "assistant"
+    assert "桌面任务完成" in turns[-1]["content"]
+
+
+def test_announce_busy_records_but_does_not_speak(monkeypatch, tmp_path):
+    speaker = _FakeSpeaker()
+    _setup_announce(monkeypatch, tmp_path, speaker=speaker)
+    vo.UI_STATE["status"] = "thinking"
+    vo.TURN_LOCK.acquire()
+    try:
+        text = vo._her_announce("后台进程 p1 已结束")
+    finally:
+        vo.TURN_LOCK.release()
+
+    assert text
+    assert speaker.said == []
+    assert vo.UI_STATE["status"] == "thinking"
+    assert vo.UI_STATE["history"][-1]["text"] == text
+    turns = json.loads((tmp_path / "conversation_turns.json").read_text(encoding="utf-8"))
+    assert turns[-1]["content"] == text
+
+
+def test_background_task_announces_and_reports_running_work(monkeypatch, tmp_path):
+    _setup_announce(monkeypatch, tmp_path)
+    monkeypatch.setattr(vo, "_HER_BG_TASKS", {})
+    monkeypatch.setattr(vo, "_HER_BG_TASK_LOCK", threading.Lock())
+    monkeypatch.setattr(vo, "_HER_BG_JOB_SEQ", 0)
+    monkeypatch.setattr(vo, "her_desktop_activity", lambda *a, **k: None)
+    monkeypatch.setattr(vo, "_her_local_notify",
+                        lambda text="": f"已发送本地通知：{text}")
+    monkeypatch.setattr(vo, "t_her_computer_notify",
+                        lambda text="": f"已发送远端通知：{text}")
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_task(goal, max_steps=8):
+        started.set()
+        release.wait(2)
+        return "任务完成（1步）：后台完成"
+
+    monkeypatch.setattr(vo, "t_her_computer_task", fake_task)
+    out = vo.t_her_computer_task_start("后台任务", 3)
+    job_id = out.split("已启动后台桌面任务 ", 1)[1].split("：", 1)[0]
+    assert started.wait(1)
+    work = vo._bus_bg_runs()
+    assert any(r["status"] == "running" and "桌面任务" in r["label"] for r in work)
+
+    release.set()
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        if vo._HER_BG_TASKS[job_id]["status"] == "done" and vo.UI_STATE["history"]:
+            break
+        time.sleep(0.02)
+    assert vo._HER_BG_TASKS[job_id]["status"] == "done"
+    assert any("桌面任务完成" in str(m.get("text", ""))
+               for m in vo.UI_STATE["history"])
+    turns = json.loads((tmp_path / "conversation_turns.json").read_text(encoding="utf-8"))
+    assert any(t["role"] == "assistant" and "桌面任务完成" in t["content"]
+               for t in turns)
+    assert not any(job_id in r["id"] for r in vo._bus_bg_runs())
+
+
+def test_background_process_done_announcement_text(monkeypatch, tmp_path):
+    _setup_announce(monkeypatch, tmp_path)
+
+    vo._bg_announce_process_done(
+        "p9", {"command": "echo hi", "output": "hi\n"}, 0)
+
+    last = vo.UI_STATE["history"][-1]["text"]
+    assert "后台进程 p9 已结束" in last
+    assert "退出码 0" in last
+    assert "输出：hi" in last
+
+
+def test_background_process_reader_calls_completion_callback(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        vo, "_bg_announce_process_done",
+        lambda key, info, rc: calls.append((key, rc, info.get("output"))))
+    try:
+        out = vo.t_start_process("printf done")
+        assert "已启动后台进程" in out
+        key = out.split()[1]
+        deadline = time.time() + 3
+        while time.time() < deadline and not calls:
+            time.sleep(0.02)
+        assert calls, "background process completion was not announced"
+        assert calls[0][0] == key
+        assert calls[0][1] == 0
+        assert "done" in (calls[0][2] or "")
+    finally:
+        with vo._BG_LOCK:
+            for k, info in list(vo._BG_PROCS.items()):
+                info["stop_requested"] = True
+                proc = info.get("proc")
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+            vo._BG_PROCS.clear()
+            vo._bg_persist_locked()
+
+
+def test_local_state_payload_preserves_agent_states(monkeypatch):
+    monkeypatch.setattr(vo, "UI_STATE", {
+        "status": "idle", "history": [], "agent_line": "你好", "user_line": ""})
+    for state in ("idle", "listening", "thinking", "speaking"):
+        vo.UI_STATE["status"] = state
+        payload = vo.local_state_payload()
+        assert payload["agent_state"] == state
+        assert payload["agent_line"] == "你好"
+    vo.UI_STATE["status"] = "unknown"
+    assert vo.local_state_payload()["agent_state"] == "idle"
+
+
+def test_bus_bg_runs_includes_running_desktop_and_process(monkeypatch):
+    monkeypatch.setattr(vo, "_HER_BG_TASKS", {
+        "desk-1": {"id": "desk-1", "goal": "长任务", "status": "running",
+                   "started_ts": 1.0}})
+    monkeypatch.setattr(vo, "_HER_BG_TASK_LOCK", threading.Lock())
+    proc = types.SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(vo, "_BG_PROCS", {
+        "p1": {"proc": proc, "command": "sleep 5", "started": 2.0}})
+    runs = vo._bus_bg_runs()
+    labels = " ".join(r["label"] for r in runs)
+    assert "桌面任务：长任务" in labels
+    assert "后台进程 p1：sleep 5" in labels
+
+    vo._HER_BG_TASKS["desk-1"]["status"] = "done"
+    proc.poll = lambda: 0
+    assert vo._bus_bg_runs() == []
+
+
+def test_omni_status_transitions(monkeypatch):
+    if "aiohttp" not in sys.modules:
+        try:
+            import aiohttp  # noqa: F401
+        except ModuleNotFoundError:
+            fake = types.ModuleType("aiohttp")
+            fake.WSMsgType = types.SimpleNamespace(TEXT="TEXT", BINARY="BINARY")
+            monkeypatch.setitem(sys.modules, "aiohttp", fake)
+    import screen_realtime_voice as srv
+
+    statuses = []
+
+    def fake_ui_post(_url, _token, **payload):
+        if "status" in payload:
+            statuses.append(payload["status"])
+
+    monkeypatch.setattr(srv, "ui_post", fake_ui_post)
+    monkeypatch.setattr(srv, "log_event", lambda *a, **k: None)
+    events = [
+        {"type": "input_audio_buffer.speech_started"},
+        {"type": "response.created"},
+        {"type": "response.audio.delta",
+         "delta": base64.b64encode(b"\x00\x00").decode()},
+        {"type": "response.audio_transcript.done", "transcript": "好的"},
+        {"type": "response.done", "response": {"output": []}},
+    ]
+
+    class FakeWS:
+        def __init__(self):
+            self.events = list(events)
+
+        async def receive(self):
+            if self.events:
+                ev = self.events.pop(0)
+                return types.SimpleNamespace(
+                    type=srv.aiohttp.WSMsgType.TEXT,
+                    data=json.dumps(ev, ensure_ascii=False))
+            await asyncio.sleep(0.6)
+            raise RuntimeError("closed")
+
+        async def send_json(self, _payload):
+            return None
+
+    class FakePlayer:
+        def __init__(self):
+            self.calls = 0
+
+        def write(self, _data):
+            return None
+
+        def speaking(self):
+            self.calls += 1
+            return self.calls <= 1
+
+        def abort(self):
+            return None
+
+    state = {
+        "audio_started": asyncio.Event(), "closed": False, "turns": 0,
+        "last_user": "", "user_parts": [], "transcript_parts": [],
+        "text_parts": [], "reply_emitted": False, "text_done": "",
+        "audio_emitted": False, "status_seq": 0, "pending_calls": [],
+        "done": asyncio.Event(),
+    }
+    args = types.SimpleNamespace(barge_in=False, wav="", once=False)
+    asyncio.run(srv.reader(FakeWS(), FakePlayer(), state, args,
+                           ("http://127.0.0.1:8740", "tok")))
+    assert statuses == ["listening", "thinking", "speaking", "listening"]

@@ -251,6 +251,7 @@ def _reset_bg(monkeypatch):
     monkeypatch.setattr(vo, "_HER_BG_TASKS", {})
     monkeypatch.setattr(vo, "_HER_BG_TASK_LOCK", threading.Lock())
     monkeypatch.setattr(vo, "_HER_BG_JOB_SEQ", 0)
+    monkeypatch.setattr(vo, "_UI_ACTIVE", {"on": False})
 
 
 def _job_id_from(out: str) -> str:

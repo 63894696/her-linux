@@ -16,7 +16,11 @@ def _bundle() -> str:
         "fetch(`${t}/os1/local/interrupt`,{method:`POST`})}},[]),"
         "C=(0,l.useCallback)(async t=>{if(e.localMode){"
         "if(s.current===`speaking`&&x(),c.current){u.current?.();return}"
-        "fetch(`${r}/os1/local/text`,{method:`POST`})}})"
+        "fetch(`${r}/os1/local/text`,{method:`POST`})}}),"
+        "i=async()=>{if(!c.current)try{let e=await fetch(`${r}/os1/local/state`);"
+        "s.current=i.agent_state??`listening`,n(e=>({...e,agentState:i.agent_state}))}catch{}},"
+        "function ol(e,t,n){return t===`asleep`?`asleep`:e===`speaking`?`speaking`:"
+        "e===`thinking`?`thinking`:n.some(e=>e.status===`running`)?`working`:`listening`}"
     )
 
 
@@ -30,4 +34,6 @@ def test_patch_bundle_and_idempotent(tmp_path):
     assert "_h.onended?.()" in text
     assert "i<50&&c.current" in text
     assert "u.current?.()" not in text
+    assert "if(!c.current||s.current!==`speaking`)" in text
+    assert "e===`listening`?`listening`:n.some" in text
     assert p.ensure_web_ui_patched(str(tmp_path)) == []

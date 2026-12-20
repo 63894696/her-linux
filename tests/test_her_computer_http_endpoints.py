@@ -109,6 +109,12 @@ def test_her_computer_task_stream(monkeypatch, tmp_path):
 def test_her_computer_background_http_endpoints(monkeypatch, tmp_path):
     token = "bgtoken"
     port = _free_port()
+    monkeypatch.setattr(vo, "_UI_ACTIVE", {"on": False})
+    monkeypatch.setattr(vo, "UI_STATE", {
+        "status": "idle", "history": [], "agent_line": "", "user_line": ""})
+    monkeypatch.setattr(vo, "CONVERSATION_TURNS_FILE",
+                        str(tmp_path / "conversation_turns.json"))
+    monkeypatch.setattr(vo, "ACTIVE_SPEAKER", None)
     stop_file = tmp_path / "her-task-stop"
     monkeypatch.setattr(vo, "_HER_TASK_STOP_FILE", str(stop_file))
     monkeypatch.setattr(vo, "_HER_STOP_STATE", {"armed_at": 0.0})
