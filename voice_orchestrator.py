@@ -12091,7 +12091,7 @@ body.speaking #orb{background:radial-gradient(circle at 35% 30%,#d9eef5,#7fb6c9 
 <div id="hint">也可以按 Ctrl+Alt+V 开启连续对话（再按一次结束）</div>
 <script>
 const labels={idle:'待命 · 点击下方按钮或按 Ctrl+Alt+V',listening:'正在聆听…',thinking:'思考中…',speaking:'正在回答…'};
-let lastCount=-1;
+let lastHistory='';
 function escapeHtml(t){return (t||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 async function poll(){
  try{
@@ -12099,10 +12099,11 @@ async function poll(){
   document.body.className=s.status;
   document.getElementById('status').textContent=labels[s.status]||s.status;
   document.getElementById('talk').disabled=(s.status!=='idle');
-  if(s.history.length!==lastCount){
-   lastCount=s.history.length;
+  const h=JSON.stringify(s.history||[]);
+  if(h!==lastHistory){
+   lastHistory=h;
    const box=document.getElementById('chat');
-   box.innerHTML=s.history.map(m=>'<div class="msg '+m.role+'">'+escapeHtml(m.text)+'</div>').join('');
+   box.innerHTML=(s.history||[]).map(m=>'<div class="msg '+m.role+'">'+escapeHtml(m.text)+'</div>').join('');
    box.scrollTop=box.scrollHeight;
   }
  }catch(e){document.getElementById('status').textContent='连接中断，请重启助手';}
