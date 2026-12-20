@@ -11890,6 +11890,21 @@ def _asr_online() -> bool:
 
 
 def _resolution() -> str:
+    if os.name != "nt":
+        for cmd in ("xrandr", "xdpyinfo"):
+            path = shutil.which(cmd)
+            if not path:
+                continue
+            try:
+                out = subprocess.run([path], capture_output=True, text=True,
+                                     timeout=5, env=_gui_env())
+            except Exception:  # noqa: BLE001
+                continue
+            text = (out.stdout or "") + (out.stderr or "")
+            m = re.search(r"(\d+)x(\d+)", text)
+            if m:
+                return f"{m.group(1)}x{m.group(2)}"
+        return "unknown"
     try:
         import ctypes  # noqa: PLC0415
         u = ctypes.windll.user32
