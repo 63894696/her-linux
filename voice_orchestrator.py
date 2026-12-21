@@ -11909,13 +11909,46 @@ def _migrate_ui_user_to_ui() -> None:
                     ids.add(m.get("id"))
             with open(ui_mem, "w", encoding="utf-8") as fh:
                 _json.dump(ui_items, fh, ensure_ascii=False, indent=2)
+            try:
+                with open(user_mem, "w", encoding="utf-8") as fh:
+                    _json.dump(ui_items, fh, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+        except Exception:
+            pass
+    # 合并对话轮次，避免回退时丢失最近对话
+    ui_turns = os.path.join(ui_dir, "conversation_turns.json")
+    user_turns = os.path.join(user_dir, "conversation_turns.json")
+    if os.path.isfile(user_turns):
+        try:
+            ui_items_turns = _json.load(open(ui_turns, encoding="utf-8")) if os.path.isfile(ui_turns) else []
+            user_items_turns = _json.load(open(user_turns, encoding="utf-8"))
+            if not isinstance(ui_items_turns, list):
+                ui_items_turns = []
+            if not isinstance(user_items_turns, list):
+                user_items_turns = []
+            seen = set()
+            merged_turns = []
+            for t in ui_items_turns + user_items_turns:
+                if not isinstance(t, dict):
+                    continue
+                key = (t.get("role"), str(t.get("content", ""))[:200])
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged_turns.append(t)
+            merged_turns.sort(key=lambda x: float(x.get("ts") or 0))
+            merged_turns = merged_turns[-80:]
+            for path in (ui_turns, user_turns):
+                with open(path, "w", encoding="utf-8") as fh:
+                    _json.dump(merged_turns, fh, ensure_ascii=False, indent=2)
         except Exception:
             pass
     # 复制其它文件（仅当目标缺失或源更新）
     for name in os.listdir(user_dir):
         src = os.path.join(user_dir, name)
         dst = os.path.join(ui_dir, name)
-        if name == "memory.json":
+        if name in ("memory.json", "conversation_turns.json"):
             continue
         if os.path.isfile(src):
             if (not os.path.exists(dst)
