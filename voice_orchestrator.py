@@ -4759,6 +4759,86 @@ def _ocr_find_element_center(window: str, element: str):
     return None
 
 
+def t_blackboard(text: str = "", shapes: any = None,
+                duration: int = 8, background: str = "black") -> str:
+    """在屏幕上打开一个全屏黑板/白板覆盖层，显示文字与简单图形，用于教学辅助。"""
+    if not shutil.which("python3"):
+        return "FAIL 未找到 python3"
+    try:
+        dur = max(1, int(duration or 8))
+    except Exception:
+        dur = 8
+    bg = str(background or "black").strip().lower()
+    if bg not in ("black", "white"):
+        bg = "black"
+    fg = "white" if bg == "black" else "black"
+    payload = {"text": str(text or ""), "shapes": shapes or [],
+               "duration": dur, "bg": bg, "fg": fg}
+    os.makedirs(CUA_DIR, exist_ok=True)
+    script_path = os.path.join(CUA_DIR, f"blackboard_{int(time.time())}.py")
+    data_json = json.dumps(payload, ensure_ascii=False)
+    code = f'''import json, sys
+from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtCore import Qt, QTimer, QRect
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont
+
+data = json.loads({data_json!r})
+app = QApplication(sys.argv)
+
+class Board(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint |
+                            Qt.WindowType.WindowStaysOnTopHint |
+                            Qt.WindowType.Tool)
+        self.showFullScreen()
+        self.setStyleSheet("background-color: {{}};".format(data["bg"]))
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(data["fg"]), 3))
+        p.setFont(QFont("Sans", 24))
+        y = 60
+        for line in str(data.get("text") or "").splitlines():
+            p.drawText(40, y, line)
+            y += 34
+        for shape in (data.get("shapes") or []):
+            try:
+                if isinstance(shape, str):
+                    parts = shape.split(":")
+                    kind = parts[0].strip().lower()
+                    nums = [int(v) for v in parts[1].split(",")] if len(parts) > 1 else []
+                elif isinstance(shape, dict):
+                    kind = str(shape.get("type") or shape.get("kind") or "").lower()
+                    nums = []
+                else:
+                    continue
+                if kind == "rect" and len(nums) >= 4:
+                    p.drawRect(nums[0], nums[1], nums[2], nums[3])
+                elif kind == "circle" and len(nums) >= 3:
+                    p.drawEllipse(nums[0]-nums[2], nums[1]-nums[2], nums[2]*2, nums[2]*2)
+                elif kind == "line" and len(nums) >= 4:
+                    p.drawLine(nums[0], nums[1], nums[2], nums[3])
+            except Exception:
+                pass
+
+board = Board()
+QTimer.singleShot(int(data.get("duration", 8)) * 1000, app.quit)
+sys.exit(app.exec())
+'''
+    try:
+        with open(script_path, "w", encoding="utf-8") as f:
+            f.write(code)
+    except Exception as exc:
+        return f"FAIL 无法写入黑板脚本：{str(exc)[:80]}"
+    try:
+        subprocess.Popen(["python3", script_path],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        return f"FAIL 无法启动黑板：{str(exc)[:80]}"
+    return f"已打开黑板 {dur} 秒，背景 {bg}"
+
+
 def t_computer_ui(window: str) -> str:
     if not CUA_STATE["connected"]:
         return "电脑操作已撤销，需要重新启用"
@@ -9631,6 +9711,10 @@ TOOL_ARG_ALIASES = {
     "arrange_windows": {"layout": ["mode", "arrangement"],
                         "windows": ["titles", "apps"],
                         "gap": ["spacing"]},
+    "blackboard": {"text": ["content", "message"],
+                   "shapes": ["drawings", "items"],
+                   "duration": ["seconds", "timeout"],
+                   "background": ["bg", "theme"]},
     "her_computer_arrange_windows": {"layout": ["mode", "arrangement"],
                                     "windows": ["titles", "apps"],
                                     "gap": ["spacing"]},
@@ -9748,6 +9832,7 @@ TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_
                 "web_search": t_web_search, "open_url": t_open_url,
                 "computer_click": t_computer_click,
                 "arrange_windows": t_arrange_windows,
+                "blackboard": t_blackboard,
                 "computer_type": t_computer_type,
                 "computer_ui": t_computer_ui,
                 "computer_windows": t_computer_windows,
