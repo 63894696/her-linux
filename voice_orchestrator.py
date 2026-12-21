@@ -187,6 +187,8 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    computer_click(cell="B3") 这类格子编号点击；点击和输入只生成待确认动作，
    确认后才执行；不允许操作未列出的程序。
    用户说“别动我电脑”用 computer_control 的 disable。
+   用户说“开启全自动模式/不用确认”用 computer_control(action="auto_on")；
+   说“关闭全自动模式”用 computer_control(action="auto_off")。
    远端“她自己的电脑”（100.96.123.58 的虚拟桌面）用 her_computer_screenshot(grid=true,window=...,maximize=true) /
    her_computer_click(x,y,button,clicks,cell="B3",window=...,maximize=true) / her_computer_type(text) /
    her_computer_key(key，如 Return、ctrl+l) / her_computer_windows /
@@ -434,9 +436,9 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "computer_control",
-        "description": "启用或撤销电脑操作权限。用户说“别动我的电脑/恢复电脑操作”时调用。",
+        "description": "启用/撤销电脑操作权限，或切换 GUI 全自动模式（auto_on/auto_off）。用户说“别动我的电脑/恢复电脑操作”时调用。",
         "parameters": {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["enable", "disable"]}},
+            "action": {"type": "string", "enum": ["enable", "disable", "auto_on", "auto_off"]}},
             "required": ["action"]},
     },
 }, {
@@ -4333,6 +4335,13 @@ def prepare_cua_click(x: int = None, y: int = None, window: str = "",
             lines = [f"操作：点击格子 {cell}（坐标 ({x}, {y})）"]
         else:
             lines = [f"操作：点击屏幕坐标 ({x}, {y})"]
+    if CUA_AUTO["on"] or FULL_ACCESS["on"]:
+        if not CUA_STATE.get("connected"):
+            return "电脑操作已撤销"
+        try:
+            return execute_cua_draft(draft)
+        except Exception as exc:  # noqa: BLE001
+            return f"电脑操作失败：{str(exc)[:120]}"
     PENDING_CUA[action_id] = draft
     if window:
         lines.append(f"目标窗口：{window}")
@@ -4367,6 +4376,13 @@ def prepare_cua_type(text, window="", element="", replace=False,
     draft = {"kind": "type", "text": text, "window": window,
              "element": element, "replace": bool(replace),
              "maximize": bool(maximize)}
+    if CUA_AUTO["on"] or FULL_ACCESS["on"]:
+        if not CUA_STATE.get("connected"):
+            return "电脑操作已撤销"
+        try:
+            return execute_cua_draft(draft)
+        except Exception as exc:  # noqa: BLE001
+            return f"电脑操作失败：{str(exc)[:120]}"
     PENDING_CUA[action_id] = draft
     lines = [f"操作：输入 {len(text)} 个字符",
              f"内容：{text[:200]}"]
@@ -4873,7 +4889,17 @@ def t_computer_control(action: str) -> str:
         CUA_STATE["status"] = "ready · bounded"
         cua_activity("恢复电脑操作", "有界模式已启用")
         return "电脑操作已重新启用（有界模式）"
-    return "action 只能是 enable 或 disable"
+    if act in ("auto", "auto_on", "automatic", "full_auto", "auto_enable"):
+        CUA_AUTO["on"] = True
+        CUA_STATE["auto"] = True
+        cua_activity("开启全自动", "GUI 操作不再弹确认")
+        return "已开启 GUI 全自动模式：点击/输入直接执行，不再弹确认。"
+    if act in ("auto_off", "auto_disable", "manual"):
+        CUA_AUTO["on"] = False
+        CUA_STATE["auto"] = False
+        cua_activity("关闭全自动", "GUI 操作恢复确认")
+        return "已关闭 GUI 全自动模式：点击/输入恢复弹确认。"
+    return "action 只能是 enable / disable / auto_on / auto_off"
 
 
 def _her_desktop_ssh(script: str, timeout: int = 30,
@@ -11637,6 +11663,8 @@ VOCAB = {"terms": []}
 PRIVATE = {"on": False}
 # 完全访问授权：开启时跳过命令确认卡片，但保留破坏性黑名单和删除备份
 FULL_ACCESS = {"on": False}
+# GUI 全自动模式：开启后 computer_click / computer_type 直接执行，不再弹确认
+CUA_AUTO = {"on": False}
 # 不留痕模式下允许保留的日志字段（其余字符串/列表/字典统一脱敏）
 PRIVATE_LOG_SAFE = {"event", "ts", "mode", "source", "register", "hotkey",
                     "brain", "voice", "kind", "action_kind", "id", "pid",
@@ -11673,7 +11701,7 @@ MEMORY_CATEGORIES = {"people", "places", "things_you_love",
 # 每类配额：超了就按「最久没用 + 最少用」淘汰，避免账本无限膨胀拖慢召回
 MEMORY_QUOTA = {"people": 200, "places": 100, "things_you_love": 300,
                 "things_that_hurt": 100, "promises": 100, "projects": 200}
-CUA_STATE = {"connected": True, "status": "ready · bounded", "recent": []}
+CUA_STATE = {"connected": True, "status": "ready · bounded", "recent": [], "auto": False}
 HER_DESKTOP_STATE = {"recent": [],
                      "cache": {"ts": 0.0, "online": False,
                                "resolution": "unknown"}}
