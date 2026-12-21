@@ -10551,9 +10551,12 @@ class Speaker:
         node = shutil.which("node") or "node"
         if entry and os.path.exists(entry):
             return [node, entry] + args
-        bl = shutil.which("bl.cmd") or shutil.which("bl") or "bl.cmd"
-        if bl.lower().endswith(".ps1"):
-            bl = bl[:-4] + ".cmd"
+        if os.name == "nt":
+            bl = shutil.which("bl.cmd") or shutil.which("bl") or "bl.cmd"
+            if bl.lower().endswith(".ps1"):
+                bl = bl[:-4] + ".cmd"
+        else:
+            bl = shutil.which("bl") or "bl"
         return [bl] + args
 
     def _fish(self, text: str) -> None:
