@@ -4664,6 +4664,10 @@ def _find_element_center(window: str, element: str):
             center = _window_center(cid)
             if center:
                 return center
+    # OCR 兜底：在窗口截图中按文字定位
+    ocr_center = _ocr_find_element_center(window or element, element)
+    if ocr_center:
+        return ocr_center
     return None
 
 
@@ -4683,6 +4687,75 @@ def _window_center(wid: str):
             return x, y
     except Exception:
         return None
+    return None
+
+
+def _ocr_find_element_center(window: str, element: str):
+    q = str(element or "").strip().lower()
+    if not q:
+        return None
+    wid, _ = _find_window(window or element)
+    if not wid:
+        return None
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        return None
+    try:
+        geo = subprocess.run([xdotool, "getwindowgeometry", str(wid)],
+                             env=_gui_env(), capture_output=True, text=True,
+                             timeout=10)
+        pos = re.search(r"Position:\s*(-?\d+),(-?\d+)", geo.stdout or "")
+        size = re.search(r"Geometry:\s*(\d+)x(\d+)", geo.stdout or "")
+        if not (pos and size):
+            return None
+        x0, y0 = int(pos.group(1)), int(pos.group(2))
+        w, h = int(size.group(1)), int(size.group(2))
+    except Exception:
+        return None
+    scrot = shutil.which("scrot")
+    if not scrot:
+        return None
+    os.makedirs(CUA_DIR, exist_ok=True)
+    path = os.path.join(CUA_DIR, f"ocr_{int(time.time())}.png")
+    try:
+        subprocess.run([scrot, path], env=_gui_env(), capture_output=True,
+                       text=True, timeout=30)
+        if not os.path.isfile(path):
+            return None
+        from PIL import Image
+        with Image.open(path) as im:
+            crop = im.crop((max(0, x0), max(0, y0),
+                            min(im.width, x0 + w), min(im.height, y0 + h)))
+            tmp = os.path.join(CUA_DIR, f"ocr_crop_{int(time.time())}.png")
+            crop.save(tmp)
+    except Exception:
+        return None
+    tesseract = shutil.which("tesseract")
+    if not tesseract:
+        return None
+    try:
+        out = subprocess.run([tesseract, tmp, "stdout", "--psm", "6", "tsv"],
+                             capture_output=True, text=True, timeout=30)
+    except Exception:
+        return None
+    best = None
+    for line in (out.stdout or "").splitlines():
+        cols = line.split("\t")
+        if len(cols) < 12:
+            continue
+        text = cols[11].strip().lower()
+        if not text or q not in text:
+            continue
+        try:
+            left = int(cols[6]); top = int(cols[7])
+            width = int(cols[8]); height = int(cols[9])
+        except Exception:
+            continue
+        center = (x0 + left + width // 2, y0 + top + height // 2)
+        if best is None or width * height > best[2] * best[3]:
+            best = (center[0], center[1], width, height)
+    if best:
+        return best[0], best[1]
     return None
 
 
