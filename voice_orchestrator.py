@@ -4413,23 +4413,9 @@ def execute_cua_draft(draft: dict) -> str:
         x = (draft or {}).get("x")
         y = (draft or {}).get("y")
         if element and (x is None or y is None):
-            # 尽力定位：按窗口标题点击其中心
-            try:
-                out = subprocess.run([xdotool, "search", "--name", element],
-                                     env=env, capture_output=True, text=True,
-                                     timeout=10)
-                ids = [i for i in (out.stdout or "").split() if i.strip()]
-                if ids:
-                    geo = subprocess.run([xdotool, "getwindowgeometry", ids[0]],
-                                         env=env, capture_output=True, text=True,
-                                         timeout=10)
-                    m = re.search(r"Position:\s*(\d+),(\d+)", geo.stdout or "")
-                    s = re.search(r"Geometry:\s*(\d+)x(\d+)", geo.stdout or "")
-                    if m and s:
-                        x = int(m.group(1)) + int(s.group(1)) // 2
-                        y = int(m.group(2)) + int(s.group(2)) // 2
-            except Exception:
-                pass
+            center = _find_element_center(window, element)
+            if center:
+                x, y = center
         if x is None or y is None:
             raise ValueError("缺少点击坐标")
         xi, yi = int(x), int(y)
@@ -4475,6 +4461,127 @@ def execute_cua_draft(draft: dict) -> str:
         return f"已输入 {len(text)} 个字符"
     raise ValueError(f"未知操作类型：{kind}")
 
+
+
+def _find_window(title: str):
+    """按标题子串查找本地窗口，返回 (窗口id, 标题)。"""
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        return None, ""
+    query = str(title or "").strip()
+    try:
+        if query:
+            out = subprocess.run([xdotool, "search", "--name", query],
+                                 env=_gui_env(), capture_output=True, text=True,
+                                 timeout=10)
+        else:
+            out = subprocess.run([xdotool, "getactivewindow"],
+                                 env=_gui_env(), capture_output=True, text=True,
+                                 timeout=10)
+        ids = [i for i in (out.stdout or "").split() if i.strip()]
+        if not ids:
+            return None, ""
+        wid = ids[0].strip()
+        name_out = subprocess.run([xdotool, "getwindowname", wid],
+                                  env=_gui_env(), capture_output=True, text=True,
+                                  timeout=10)
+        name = (name_out.stdout or "").strip()
+        return wid, (name or query)
+    except Exception:
+        return None, ""
+
+
+def _window_child_ids(wid: str) -> list[str]:
+    """用 xwininfo 读取子窗口 id。"""
+    if not wid:
+        return []
+    xwininfo = shutil.which("xwininfo")
+    if not xwininfo:
+        return []
+    try:
+        out = subprocess.run([xwininfo, "-children", "-id", str(wid)],
+                             env=_gui_env(), capture_output=True, text=True,
+                             timeout=10)
+    except Exception:
+        return []
+    ids = []
+    for line in (out.stdout or "").splitlines():
+        m = re.search(r"0x[0-9a-fA-F]+", line)
+        if m and "children" not in line.lower():
+            cid = m.group(0)
+            if cid != str(wid):
+                ids.append(cid)
+    return list(dict.fromkeys(ids))[:80]
+
+
+def _element_name(wid: str) -> str:
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        return ""
+    try:
+        out = subprocess.run([xdotool, "getwindowname", str(wid)],
+                             env=_gui_env(), capture_output=True, text=True,
+                             timeout=5)
+        return (out.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def _elements(window: str, query: str = "", limit: int = 80) -> list:
+    """尽力枚举窗口或其子窗口，返回可点击项。"""
+    wid, actual = _find_window(window)
+    if not wid:
+        return []
+    ids = [wid] + _window_child_ids(wid)
+    items = []
+    q = str(query or "").strip().lower()
+    for cid in ids[:limit]:
+        name = _element_name(cid) or actual
+        if q and q not in name.lower() and q not in actual.lower():
+            continue
+        items.append({"type": "window", "name": name, "kind": "element"})
+    return items[:limit]
+
+
+def _find_element_center(window: str, element: str):
+    """按元素名查找可点击中心坐标。"""
+    q = str(element or "").strip().lower()
+    if not q:
+        return None
+    # 先查独立窗口
+    wid, _ = _find_window(element)
+    if wid:
+        return _window_center(wid)
+    # 再在目标窗口的子窗口中查找
+    parent, _ = _find_window(window or element)
+    if not parent:
+        return None
+    for cid in _window_child_ids(parent):
+        name = _element_name(cid).lower()
+        if q in name:
+            center = _window_center(cid)
+            if center:
+                return center
+    return None
+
+
+def _window_center(wid: str):
+    xdotool = shutil.which("xdotool")
+    if not xdotool or not wid:
+        return None
+    try:
+        geo = subprocess.run([xdotool, "getwindowgeometry", str(wid)],
+                             env=_gui_env(), capture_output=True, text=True,
+                             timeout=10)
+        pos = re.search(r"Position:\s*(-?\d+),(-?\d+)", geo.stdout or "")
+        size = re.search(r"Geometry:\s*(\d+)x(\d+)", geo.stdout or "")
+        if pos and size:
+            x = int(pos.group(1)) + int(size.group(1)) // 2
+            y = int(pos.group(2)) + int(size.group(2)) // 2
+            return x, y
+    except Exception:
+        return None
+    return None
 
 
 def t_computer_ui(window: str) -> str:

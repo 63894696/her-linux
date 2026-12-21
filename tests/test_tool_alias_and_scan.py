@@ -80,6 +80,15 @@ def test_her_maximize_window_calls_ssh(monkeypatch):
     assert calls and "App" in calls[0]
 
 
+def test_execute_cua_draft_click_smoke(monkeypatch):
+    import subprocess as _sp
+    monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/xdotool" if x == "xdotool" else None)
+    monkeypatch.setattr(_sp, "run", lambda *a, **k: _sp.CompletedProcess(
+        a[0] if a else [], 0, stdout="", stderr=""))
+    out = vo.execute_cua_draft({"kind": "click", "x": 10, "y": 20})
+    assert "已点击" in out
+
+
 def test_execute_cua_draft_requires_xdotool(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda x: None)
     try:
