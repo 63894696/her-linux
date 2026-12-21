@@ -4653,7 +4653,154 @@ def _elements(window: str, query: str = "", limit: int = 80) -> list:
         if q and q not in name.lower() and q not in actual.lower():
             continue
         items.append({"type": "window", "name": name, "kind": "element"})
+    try:
+        atspi_items = _atspi_controls(actual or window, q, limit)
+    except Exception:
+        atspi_items = []
+    if atspi_items:
+        seen = {str(i.get("name", "")).lower() for i in items}
+        for it in atspi_items:
+            if str(it.get("name", "")).lower() not in seen:
+                items.append(it)
+                seen.add(str(it.get("name", "")).lower())
     return items[:limit]
+
+
+def _atspi_module():
+    try:
+        import pyatspi  # type: ignore
+        return pyatspi
+    except Exception:
+        return None
+
+
+def _atspi_find_window(window: str):
+    pyatspi = _atspi_module()
+    if pyatspi is None:
+        return None, None
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+    except Exception:
+        return None, None
+    q = str(window or "").strip().lower()
+    if not q:
+        try:
+            _, active = _find_window("")
+            q = str(active or "").strip().lower()
+        except Exception:
+            q = ""
+    try:
+        napps = desktop.child_count if hasattr(desktop, "child_count") else desktop.childCount
+    except Exception:
+        napps = 0
+    for i in range(napps):
+        try:
+            app = desktop.getChildAtIndex(i)
+        except Exception:
+            continue
+        if app is None:
+            continue
+        app_name = str(getattr(app, "name", "") or "")
+        try:
+            nw = app.child_count if hasattr(app, "child_count") else app.childCount
+        except Exception:
+            nw = 0
+        for j in range(nw):
+            try:
+                w = app.getChildAtIndex(j)
+            except Exception:
+                continue
+            if w is None:
+                continue
+            wname = str(getattr(w, "name", "") or "")
+            if q and q not in wname.lower() and q not in app_name.lower():
+                continue
+            return app, w
+    return None, None
+
+
+_ATSPI_INTERESTING_ROLES = {
+    "push button", "toggle button", "check box", "radio button",
+    "text", "entry", "password text", "combo box", "menu item",
+    "menu", "tab", "link", "slider", "spin button", "search box",
+    "terminal", "tree table", "table", "list", "scroll bar",
+}
+
+
+def _atspi_controls(window: str, query: str = "", limit: int = 80) -> list:
+    pyatspi = _atspi_module()
+    if pyatspi is None:
+        return []
+    app, win = _atspi_find_window(window)
+    if win is None:
+        return []
+    results = []
+    ql = str(query or "").strip().lower()
+
+    def walk(o, depth=0):
+        if o is None or len(results) >= limit:
+            return
+        try:
+            role = o.get_role_name()
+            name = str(getattr(o, "name", "") or "").strip()
+        except Exception:
+            return
+        try:
+            ext = o.get_extents(pyatspi.XY_SCREEN)
+            x, y, w, h = ext.x, ext.y, ext.width, ext.height
+        except Exception:
+            x = y = w = h = 0
+        if (name and role in _ATSPI_INTERESTING_ROLES
+                and w > 0 and h > 0):
+            if not ql or ql in name.lower() or ql in role.lower():
+                results.append({
+                    "type": role, "name": name, "kind": "accessible",
+                    "x": int(x + w // 2), "y": int(y + h // 2),
+                    "width": int(w), "height": int(h),
+                })
+        if depth < 14:
+            try:
+                n = o.child_count if hasattr(o, "child_count") else o.childCount
+            except Exception:
+                n = 0
+            for k in range(n):
+                try:
+                    walk(o.getChildAtIndex(k), depth + 1)
+                except Exception:
+                    continue
+
+    try:
+        walk(win)
+    except Exception:
+        pass
+    return results[:limit]
+
+
+def _accessibility_status() -> str:
+    pyatspi = _atspi_module()
+    if pyatspi is None:
+        return "AT-SPI 未安装（apt install python3-pyatspi）"
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        napps = desktop.child_count if hasattr(desktop, "child_count") else desktop.childCount
+    except Exception:
+        napps = 0
+    gs = ""
+    try:
+        out = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface",
+             "toolkit-accessibility"],
+            capture_output=True, text=True, timeout=5)
+        gs = (out.stdout or "").strip()
+    except Exception:
+        gs = "未知"
+    env_parts = []
+    for v in ("ACCESSIBILITY_ENABLED", "QT_ACCESSIBILITY", "GTK_MODULES", "AT_SPI_BUS_ADDRESS"):
+        if os.environ.get(v):
+            env_parts.append(v)
+    env_txt = ",".join(env_parts) if env_parts else "未设置"
+    return (f"AT-SPI 可用；桌面应用 {napps} 个；gsettings toolkit-accessibility={gs}；"
+            f"环境变量={env_txt}")
 
 
 def _find_element_center(window: str, element: str):
@@ -4865,14 +5012,26 @@ def t_computer_ui(window: str) -> str:
         items = _elements(actual, "", limit=80)
     except Exception as exc:  # noqa: BLE001
         return f"枚举控件失败：{str(exc)[:160]}"
-    if not items:
-        return f"窗口「{actual}」里没有可列出的控件"
     lines = []
-    for i in items[:40]:
-        if i.get("kind") == "menu":
-            lines.append(f"菜单：{i.get('path')}")
-        else:
-            lines.append(f"{i.get('type', '控件')}：{i.get('name')}")
+    if not items:
+        lines.append(f"窗口「{actual}」里没有可列出的控件")
+    else:
+        for i in items[:40]:
+            if i.get("kind") == "menu":
+                lines.append(f"菜单：{i.get('path')}")
+            elif i.get("kind") == "accessible":
+                nm = i.get('name')
+                extra = ""
+                if i.get("x") is not None:
+                    extra = f" @({i.get('x')},{i.get('y')})"
+                lines.append(f"无障碍控件 {i.get('type', '控件')}：{nm}{extra}")
+            else:
+                lines.append(f"{i.get('type', '控件')}：{i.get('name')}")
+    # 辅助功能状态
+    try:
+        lines.append(f"[辅助功能] {_accessibility_status()}")
+    except Exception:
+        pass
     cua_activity("列出窗口控件", actual)
     return f"窗口「{actual}」的可点控件：\n" + "\n".join(lines)
 
