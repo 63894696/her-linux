@@ -176,9 +176,13 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    问“你记得什么/我的资料在哪/看看你的记忆”用 recall_memory（系统提示末尾也附了
    记住的条目，能直接回答，不要说没有记忆）；需要给用户看多个选项/清单时用 show_canvas。
 5. 本机电脑操作用这些工具：computer_open / computer_windows / computer_screenshot /
-   computer_control / computer_click / computer_type / computer_ui / arrange_windows。
+   computer_control / computer_click / computer_type / computer_ui / arrange_windows /
+   blackboard。
    arrange_windows(layout="left-right|top-bottom|grid", windows="标题1,标题2")
    可把多个窗口左右/上下/网格排列。
+   blackboard(text="...", shapes=["rect:x,y,w,h"/"circle:x,y,r"/"line:x1,y1,x2,y2"],
+   duration=8, background="black|white") 可在屏幕上打开全屏黑板/白板覆盖层，
+   用于教学演示； smoke test 已覆盖其模拟启动。
    需要坐标点击时，先 computer_screenshot(grid=true) 获取带编号网格，再用
    computer_click(cell="B3") 这类格子编号点击；点击和输入只生成待确认动作，
    确认后才执行；不允许操作未列出的程序。
@@ -4804,15 +4808,11 @@ class Board(QWidget):
             y += 34
         for shape in (data.get("shapes") or []):
             try:
-                if isinstance(shape, str):
-                    parts = shape.split(":")
-                    kind = parts[0].strip().lower()
-                    nums = [int(v) for v in parts[1].split(",")] if len(parts) > 1 else []
-                elif isinstance(shape, dict):
-                    kind = str(shape.get("type") or shape.get("kind") or "").lower()
-                    nums = []
-                else:
+                if not isinstance(shape, str):
                     continue
+                parts = shape.split(":")
+                kind = parts[0].strip().lower()
+                nums = [int(v) for v in parts[1].split(",")] if len(parts) > 1 else []
                 if kind == "rect" and len(nums) >= 4:
                     p.drawRect(nums[0], nums[1], nums[2], nums[3])
                 elif kind == "circle" and len(nums) >= 3:

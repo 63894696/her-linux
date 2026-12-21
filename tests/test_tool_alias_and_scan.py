@@ -137,6 +137,32 @@ def test_arrange_windows_left_right_smoke(monkeypatch):
     assert "已按" in out
 
 
+def test_her_computer_arrange_windows_smoke(monkeypatch):
+    import subprocess as _sp
+
+    calls = {"n": 0}
+
+    def fake_ssh(script, timeout=30, connect_timeout=10):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _sp.CompletedProcess([], 0, stdout=b"1000 800\n", stderr=b"")
+        if calls["n"] == 2:
+            return _sp.CompletedProcess([], 0, stdout=b"1 Name\n2 Name2\n", stderr=b"")
+        return _sp.CompletedProcess([], 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(vo, "_her_permission_allowed", lambda scope: True)
+    monkeypatch.setattr(vo, "_her_desktop_ssh", fake_ssh)
+    out = vo.t_her_computer_arrange_windows("grid")
+    assert "远端桌面" in out
+
+
+def test_find_element_center_ocr_fallback(monkeypatch):
+    monkeypatch.setattr(vo, "_find_window", lambda title: (None, "") if title == "missing" else ("1", "Parent"))
+    monkeypatch.setattr(vo, "_window_child_ids", lambda wid: [])
+    monkeypatch.setattr(vo, "_ocr_find_element_center", lambda window, element: (10, 20))
+    assert vo._find_element_center("Parent", "missing") == (10, 20)
+
+
 def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
     monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
     ui = tmp_path / "ui"
@@ -151,3 +177,13 @@ def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
     merged = json.loads((ui / "memory.json").read_text())
     assert {m["id"] for m in merged} == {"m1", "m2"}
     assert (ui / "note.txt").read_text() == "hello"
+
+
+def test_t_blackboard_smoke(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/python3" if x == "python3" else None)
+    monkeypatch.setattr(vo, "CUA_DIR", str(tmp_path / "cua"))
+    import subprocess as _sp
+    monkeypatch.setattr(_sp, "Popen", lambda *a, **k: None)
+    out = vo.t_blackboard("hello", shapes=["rect:10,10,20,20"], duration=3)
+    assert "已打开黑板" in out
+    assert "3 秒" in out
