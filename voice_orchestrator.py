@@ -4397,6 +4397,28 @@ def t_computer_type(text, window="", element="", replace=False,
     return prepare_cua_type(text, window, element, replace, maximize)
 
 
+def _tile_placements(n: int, screen_w: int, screen_h: int,
+                     layout: str, gap: int = 8) -> list[tuple[int, int, int, int]]:
+    """根据窗口数量和布局计算每个窗口的 x,y,w,h。"""
+    gap = max(0, int(gap or 0))
+    n = max(1, int(n or 1))
+    half_w = (screen_w - gap) // 2
+    half_h = (screen_h - gap) // 2
+    layout = str(layout or "left-right").strip().lower()
+    if layout in ("left-right", "left_right", "lr"):
+        return [(0 if i == 0 else half_w + gap, 0, half_w, screen_h)
+                for i in range(min(n, 2))]
+    if layout in ("top-bottom", "top_bottom", "tb"):
+        return [(0, 0 if i == 0 else half_h + gap, screen_w, half_h)
+                for i in range(min(n, 2))]
+    if layout in ("grid", "2x2"):
+        count = min(n, 4)
+        return [((0 if i % 2 == 0 else half_w + gap),
+                 (0 if i < 2 else half_h + gap),
+                 half_w, half_h) for i in range(count)]
+    return []
+
+
 def _list_visible_windows() -> list[tuple[str, str]]:
     xdotool = shutil.which("xdotool")
     if not xdotool:
@@ -4455,24 +4477,11 @@ def t_arrange_windows(layout: str = "left-right",
     if len(chosen) < 2:
         return "排列失败：可排列窗口少于 2 个"
     layout = str(layout or "left-right").strip().lower()
-    half_w = (screen_w - gap) // 2
-    half_h = (screen_h - gap) // 2
-    placements = []
-    if layout in ("left-right", "left_right", "lr"):
-        for i, (wid, name) in enumerate(chosen[:2]):
-            x = 0 if i == 0 else half_w + gap
-            placements.append((wid, name, x, 0, half_w, screen_h))
-    elif layout in ("top-bottom", "top_bottom", "tb"):
-        for i, (wid, name) in enumerate(chosen[:2]):
-            y = 0 if i == 0 else half_h + gap
-            placements.append((wid, name, 0, y, screen_w, half_h))
-    elif layout in ("grid", "2x2"):
-        for i, (wid, name) in enumerate(chosen[:4]):
-            x = 0 if i % 2 == 0 else half_w + gap
-            y = 0 if i < 2 else half_h + gap
-            placements.append((wid, name, x, y, half_w, half_h))
-    else:
+    coords = _tile_placements(len(chosen), screen_w, screen_h, layout, gap)
+    if not coords:
         return f"不支持的布局：{layout}"
+    placements = [(chosen[i][0], chosen[i][1], *coords[i])
+                  for i in range(min(len(chosen), len(coords)))]
     for wid, name, x, y, w, h in placements:
         try:
             subprocess.run([xdotool, "windowmove", wid, str(x), str(y)],
@@ -4852,6 +4861,69 @@ def t_her_computer_screenshot(grid: bool = False, window: str = "",
             return f"远端桌面截图已保存：{path}（网格生成失败：{str(exc)[:80]}）"
     her_desktop_activity("截屏", path)
     return f"远端桌面截图已保存：{path}"
+
+
+def t_her_computer_arrange_windows(layout: str = "left-right",
+                                   windows: any = None,
+                                   gap: int = 8) -> str:
+    if not _her_permission_allowed("act"):
+        return "FAIL 权限不足：缺少 act 范围"
+    # 读取远端屏幕尺寸
+    try:
+        geo_out = _her_desktop_ssh("xdotool getdisplaygeometry\n", timeout=10)
+        parts = (geo_out.stdout or b"").decode("utf-8", "replace").split()
+        screen_w, screen_h = int(parts[0]), int(parts[1])
+    except Exception:
+        return "FAIL 无法读取远端屏幕尺寸"
+    # 读取远端窗口列表
+    try:
+        out = _her_desktop_ssh(
+            "for w in $(xdotool search --onlyvisible --name '.*' 2>/dev/null); do "
+            "echo \"$w $(xdotool getwindowname $w 2>/dev/null)\"; done\n",
+            timeout=20)
+        lines = (out.stdout or b"").decode("utf-8", "replace").splitlines()
+    except Exception:
+        return "FAIL 无法读取远端窗口列表"
+    all_windows = []
+    for line in lines:
+        parts = line.split(None, 1)
+        if not parts:
+            continue
+        wid = parts[0].strip()
+        name = parts[1].strip() if len(parts) > 1 else ""
+        if wid:
+            all_windows.append((wid, name))
+    if isinstance(windows, str):
+        wanted = [w.strip() for w in windows.split(",") if w.strip()]
+    elif isinstance(windows, list):
+        wanted = [str(w).strip() for w in windows if str(w).strip()]
+    else:
+        wanted = []
+    if wanted:
+        chosen = []
+        for title in wanted:
+            for wid, name in all_windows:
+                if title.lower() in name.lower() and (wid, name) not in chosen:
+                    chosen.append((wid, name))
+                    break
+    else:
+        chosen = all_windows[:4]
+    if len(chosen) < 2:
+        return "FAIL 可排列窗口少于 2 个"
+    gap = max(0, int(gap or 0))
+    coords = _tile_placements(len(chosen), screen_w, screen_h,
+                             str(layout or "left-right"), gap)
+    if not coords:
+        return f"FAIL 不支持的布局：{layout}"
+    for (wid, name), (x, y, w, h) in zip(chosen, coords):
+        script = (f"xdotool windowmove {wid} {x} {y}\n"
+                  f"xdotool windowsize {wid} {w} {h}\n")
+        try:
+            _her_desktop_ssh(script, timeout=15)
+        except Exception:
+            pass
+    names = "、".join(n or wid for wid, n in chosen)
+    return f"已在远端桌面按 {layout} 排列 {len(chosen)} 个窗口：{names}"
 
 
 def t_her_computer_click(x: int = None, y: int = None, button: int = 1,
@@ -9486,6 +9558,9 @@ TOOL_ARG_ALIASES = {
     "arrange_windows": {"layout": ["mode", "arrangement"],
                         "windows": ["titles", "apps"],
                         "gap": ["spacing"]},
+    "her_computer_arrange_windows": {"layout": ["mode", "arrangement"],
+                                    "windows": ["titles", "apps"],
+                                    "gap": ["spacing"]},
 }
 
 
@@ -9607,6 +9682,7 @@ TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_
                 "computer_control": t_computer_control,
                 "her_computer_screenshot": t_her_computer_screenshot,
                 "her_computer_click": t_her_computer_click,
+                "her_computer_arrange_windows": t_her_computer_arrange_windows,
                 "her_computer_type": t_her_computer_type,
                 "her_computer_key": t_her_computer_key,
                 "her_computer_windows": t_her_computer_windows,
