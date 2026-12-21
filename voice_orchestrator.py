@@ -10053,8 +10053,10 @@ class Speaker:
 
     @staticmethod
     def _ffplay() -> str:
-        ffplay = r"C:\Users\Administrator\AppData\Local\Programs\ffmpeg\bin\ffplay.exe"
-        return ffplay if os.path.exists(ffplay) else "ffplay"
+        win = r"C:\Users\Administrator\AppData\Local\Programs\ffmpeg\bin\ffplay.exe"
+        if os.path.exists(win):
+            return win
+        return shutil.which("ffplay") or "ffplay"
 
     @classmethod
     def _play(cls, path: str) -> None:
@@ -10542,12 +10544,12 @@ class Speaker:
     @staticmethod
     def _bl_cmd(args: list[str]) -> list[str]:
         """直接用 node 跑 CLI 入口，避开 PowerShell/cmd 脚本 shim。"""
-        entry = os.environ.get(
-            "BL_CLI_ENTRY",
-            r"C:\Users\Administrator\AppData\Roaming\npm\node_modules"
-            r"\bailian-cli\dist\bailian.mjs")
+        entry = os.environ.get("BL_CLI_ENTRY")
+        if not entry and os.name == "nt":
+            entry = (r"C:\Users\Administrator\AppData\Roaming\npm\node_modules"
+                     r"\bailian-cli\dist\bailian.mjs")
         node = shutil.which("node") or "node"
-        if os.path.exists(entry):
+        if entry and os.path.exists(entry):
             return [node, entry] + args
         bl = shutil.which("bl.cmd") or shutil.which("bl") or "bl.cmd"
         if bl.lower().endswith(".ps1"):
