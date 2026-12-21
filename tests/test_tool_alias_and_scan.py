@@ -118,6 +118,25 @@ def test_execute_cua_draft_requires_xdotool(monkeypatch):
         assert "xdotool" in str(exc)
 
 
+def test_arrange_windows_left_right_smoke(monkeypatch):
+    import subprocess as _sp
+
+    def fake_run(cmd, *a, **k):
+        joined = " ".join(cmd) if isinstance(cmd, list) else str(cmd)
+        if "getdisplaygeometry" in joined:
+            return _sp.CompletedProcess(cmd, 0, stdout="1000 800\n", stderr="")
+        if "search" in joined:
+            return _sp.CompletedProcess(cmd, 0, stdout="1\n2\n", stderr="")
+        if "getwindowname" in joined:
+            return _sp.CompletedProcess(cmd, 0, stdout="App\n", stderr="")
+        return _sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/xdotool" if x == "xdotool" else None)
+    monkeypatch.setattr(_sp, "run", fake_run)
+    out = vo.t_arrange_windows("left-right")
+    assert "已按" in out
+
+
 def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
     monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
     ui = tmp_path / "ui"

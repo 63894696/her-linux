@@ -176,7 +176,9 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    问“你记得什么/我的资料在哪/看看你的记忆”用 recall_memory（系统提示末尾也附了
    记住的条目，能直接回答，不要说没有记忆）；需要给用户看多个选项/清单时用 show_canvas。
 5. 本机电脑操作用这些工具：computer_open / computer_windows / computer_screenshot /
-   computer_control / computer_click / computer_type / computer_ui。
+   computer_control / computer_click / computer_type / computer_ui / arrange_windows。
+   arrange_windows(layout="left-right|top-bottom|grid", windows="标题1,标题2")
+   可把多个窗口左右/上下/网格排列。
    需要坐标点击时，先 computer_screenshot(grid=true) 获取带编号网格，再用
    computer_click(cell="B3") 这类格子编号点击；点击和输入只生成待确认动作，
    确认后才执行；不允许操作未列出的程序。
@@ -4394,6 +4396,93 @@ def t_computer_type(text, window="", element="", replace=False,
                     maximize: bool = False):
     return prepare_cua_type(text, window, element, replace, maximize)
 
+
+def _list_visible_windows() -> list[tuple[str, str]]:
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        return []
+    try:
+        out = subprocess.run([xdotool, "search", "--onlyvisible", "--name", ".*"],
+                             env=_gui_env(), capture_output=True, text=True,
+                             timeout=10)
+    except Exception:
+        return []
+    ids = [i for i in (out.stdout or "").split() if i.strip()]
+    result = []
+    for wid in ids[:20]:
+        try:
+            name_out = subprocess.run([xdotool, "getwindowname", wid],
+                                      env=_gui_env(), capture_output=True,
+                                      text=True, timeout=5)
+            result.append((wid, (name_out.stdout or "").strip()))
+        except Exception:
+            result.append((wid, ""))
+    return result
+
+
+def t_arrange_windows(layout: str = "left-right",
+                      windows: any = None,
+                      gap: int = 8) -> str:
+    """把本地窗口按布局排列：left-right / top-bottom / grid。"""
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        return "排列失败：未找到 xdotool"
+    try:
+        geo_out = subprocess.run([xdotool, "getdisplaygeometry"],
+                                 env=_gui_env(), capture_output=True, text=True,
+                                 timeout=10)
+        parts = (geo_out.stdout or "").split()
+        screen_w, screen_h = int(parts[0]), int(parts[1])
+    except Exception:
+        return "排列失败：无法读取屏幕尺寸"
+    gap = max(0, int(gap or 0))
+    all_windows = _list_visible_windows()
+    if isinstance(windows, str):
+        wanted = [w.strip() for w in windows.split(",") if w.strip()]
+    elif isinstance(windows, list):
+        wanted = [str(w).strip() for w in windows if str(w).strip()]
+    else:
+        wanted = []
+    if wanted:
+        chosen = []
+        for title in wanted:
+            for wid, name in all_windows:
+                if title.lower() in name.lower() and (wid, name) not in chosen:
+                    chosen.append((wid, name))
+                    break
+    else:
+        chosen = all_windows[:4]
+    if len(chosen) < 2:
+        return "排列失败：可排列窗口少于 2 个"
+    layout = str(layout or "left-right").strip().lower()
+    half_w = (screen_w - gap) // 2
+    half_h = (screen_h - gap) // 2
+    placements = []
+    if layout in ("left-right", "left_right", "lr"):
+        for i, (wid, name) in enumerate(chosen[:2]):
+            x = 0 if i == 0 else half_w + gap
+            placements.append((wid, name, x, 0, half_w, screen_h))
+    elif layout in ("top-bottom", "top_bottom", "tb"):
+        for i, (wid, name) in enumerate(chosen[:2]):
+            y = 0 if i == 0 else half_h + gap
+            placements.append((wid, name, 0, y, screen_w, half_h))
+    elif layout in ("grid", "2x2"):
+        for i, (wid, name) in enumerate(chosen[:4]):
+            x = 0 if i % 2 == 0 else half_w + gap
+            y = 0 if i < 2 else half_h + gap
+            placements.append((wid, name, x, y, half_w, half_h))
+    else:
+        return f"不支持的布局：{layout}"
+    for wid, name, x, y, w, h in placements:
+        try:
+            subprocess.run([xdotool, "windowmove", wid, str(x), str(y)],
+                           env=_gui_env(), capture_output=True, timeout=10)
+            subprocess.run([xdotool, "windowsize", wid, str(w), str(h)],
+                           env=_gui_env(), capture_output=True, timeout=10)
+        except Exception:
+            pass
+    names = "、".join(n or wid for wid, n, *_ in placements)
+    return f"已按 {layout} 排列 {len(placements)} 个窗口：{names}"
 
 def execute_cua_draft(draft: dict) -> str:
     """执行已确认的本地电脑操作（点击/输入）。"""
@@ -9394,6 +9483,9 @@ TOOL_ARG_ALIASES = {
     "write_file": {"path": ["file", "file_path", "filename", "filepath"],
                    "content": ["text", "body", "data"],
                    "append": ["mode", "append_mode"]},
+    "arrange_windows": {"layout": ["mode", "arrangement"],
+                        "windows": ["titles", "apps"],
+                        "gap": ["spacing"]},
 }
 
 
@@ -9507,6 +9599,7 @@ TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_
                 "show_canvas": t_show_canvas, "computer_open": t_computer_open,
                 "web_search": t_web_search, "open_url": t_open_url,
                 "computer_click": t_computer_click,
+                "arrange_windows": t_arrange_windows,
                 "computer_type": t_computer_type,
                 "computer_ui": t_computer_ui,
                 "computer_windows": t_computer_windows,
