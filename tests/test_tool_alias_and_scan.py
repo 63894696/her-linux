@@ -89,6 +89,27 @@ def test_execute_cua_draft_click_smoke(monkeypatch):
     assert "已点击" in out
 
 
+def test_execute_cua_draft_element_click_smoke(monkeypatch):
+    import subprocess as _sp
+
+    def fake_run(cmd, *a, **k):
+        joined = " ".join(cmd) if isinstance(cmd, list) else str(cmd)
+        if "search" in joined and "Save" in joined:
+            return _sp.CompletedProcess(cmd, 0, stdout="123\n", stderr="")
+        if "getwindowgeometry" in joined:
+            return _sp.CompletedProcess(
+                cmd, 0, stdout="Position: 10,20\nGeometry: 30x40\n",
+                stderr="")
+        if "getwindowname" in joined:
+            return _sp.CompletedProcess(cmd, 0, stdout="Save\n", stderr="")
+        return _sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/xdotool" if x in ("xdotool", "xwininfo") else None)
+    monkeypatch.setattr(_sp, "run", fake_run)
+    out = vo.execute_cua_draft({"kind": "click", "element": "Save"})
+    assert "已点击" in out
+
+
 def test_execute_cua_draft_requires_xdotool(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda x: None)
     try:

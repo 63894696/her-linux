@@ -4514,29 +4514,24 @@ def _window_child_ids(wid: str) -> list[str]:
     return list(dict.fromkeys(ids))[:80]
 
 
-def _element_name(wid: str) -> str:
-    xdotool = shutil.which("xdotool")
-    if not xdotool:
-        return ""
-    try:
-        out = subprocess.run([xdotool, "getwindowname", str(wid)],
-                             env=_gui_env(), capture_output=True, text=True,
-                             timeout=5)
-        return (out.stdout or "").strip()
-    except Exception:
-        return ""
-
-
 def _elements(window: str, query: str = "", limit: int = 80) -> list:
     """尽力枚举窗口或其子窗口，返回可点击项。"""
     wid, actual = _find_window(window)
     if not wid:
         return []
-    ids = [wid] + _window_child_ids(wid)
+    xdotool = shutil.which("xdotool")
     items = []
     q = str(query or "").strip().lower()
-    for cid in ids[:limit]:
-        name = _element_name(cid) or actual
+    for cid in ([wid] + _window_child_ids(wid))[:limit]:
+        name = actual
+        if xdotool:
+            try:
+                out = subprocess.run([xdotool, "getwindowname", str(cid)],
+                                     env=_gui_env(), capture_output=True,
+                                     text=True, timeout=5)
+                name = (out.stdout or "").strip() or actual
+            except Exception:
+                name = actual
         if q and q not in name.lower() and q not in actual.lower():
             continue
         items.append({"type": "window", "name": name, "kind": "element"})
@@ -4548,16 +4543,25 @@ def _find_element_center(window: str, element: str):
     q = str(element or "").strip().lower()
     if not q:
         return None
-    # 先查独立窗口
     wid, _ = _find_window(element)
     if wid:
-        return _window_center(wid)
-    # 再在目标窗口的子窗口中查找
+        center = _window_center(wid)
+        if center:
+            return center
     parent, _ = _find_window(window or element)
     if not parent:
         return None
+    xdotool = shutil.which("xdotool")
     for cid in _window_child_ids(parent):
-        name = _element_name(cid).lower()
+        name = ""
+        if xdotool:
+            try:
+                out = subprocess.run([xdotool, "getwindowname", str(cid)],
+                                     env=_gui_env(), capture_output=True,
+                                     text=True, timeout=5)
+                name = (out.stdout or "").strip().lower()
+            except Exception:
+                name = ""
         if q in name:
             center = _window_center(cid)
             if center:
