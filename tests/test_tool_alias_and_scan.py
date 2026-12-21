@@ -179,6 +179,63 @@ def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
     assert (ui / "note.txt").read_text() == "hello"
 
 
+def test_migrate_ui_user_to_ui_conversation_turns(tmp_path, monkeypatch):
+    monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
+    ui = tmp_path / "ui"
+    user = tmp_path / "ui_user"
+    ui.mkdir()
+    user.mkdir()
+    ui_turns = [{"role": "user", "content": "hello ui", "ts": 10.0},
+                {"role": "assistant", "content": "hi ui", "ts": 11.0}]
+    user_turns = [{"role": "user", "content": "hello user", "ts": 12.0},
+                  {"role": "assistant", "content": "hi user", "ts": 13.0},
+                  {"role": "user", "content": "hello ui", "ts": 10.0}]  # dup
+    (ui / "conversation_turns.json").write_text(json.dumps(ui_turns))
+    (user / "conversation_turns.json").write_text(json.dumps(user_turns))
+    vo._migrate_ui_user_to_ui()
+    merged_ui = json.loads((ui / "conversation_turns.json").read_text())
+    merged_user = json.loads((user / "conversation_turns.json").read_text())
+    contents = [t["content"] for t in merged_ui]
+    assert "hello ui" in contents
+    assert "hello user" in contents
+    assert "hi ui" in contents
+    assert "hi user" in contents
+    # dup removed
+    assert contents.count("hello ui") == 1
+    # sorted by ts
+    ts = [t.get("ts") for t in merged_ui]
+    assert ts == sorted(ts)
+    # both dirs synced
+    assert merged_ui == merged_user
+    # capped at 80 (here small)
+    assert len(merged_ui) == 4
+
+
+def test_migrate_ui_user_to_ui_no_user_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "memory.json").write_text(json.dumps([{"id": "m1"}]))
+    vo._migrate_ui_user_to_ui()
+    # nothing crashes; memory unchanged
+    assert json.loads((ui / "memory.json").read_text()) == [{"id": "m1"}]
+
+
+def test_migrate_ui_user_to_ui_empty_turns(tmp_path, monkeypatch):
+    monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
+    ui = tmp_path / "ui"
+    user = tmp_path / "ui_user"
+    ui.mkdir()
+    user.mkdir()
+    (ui / "conversation_turns.json").write_text(json.dumps([]))
+    (user / "conversation_turns.json").write_text(json.dumps([{"role": "user", "content": "x", "ts": 1.0}]))
+    vo._migrate_ui_user_to_ui()
+    merged = json.loads((ui / "conversation_turns.json").read_text())
+    assert len(merged) == 1
+    assert merged[0]["content"] == "x"
+
+
+
 def test_t_blackboard_smoke(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/python3" if x == "python3" else None)
     monkeypatch.setattr(vo, "CUA_DIR", str(tmp_path / "cua"))
