@@ -24,7 +24,7 @@ WRITE_FILE_TOOL = {
             "type": "object",
             "properties": {
                 "path": {"type": "string",
-                         "description": "文件路径，如 /home/debianuser/Desktop/笔记.txt 或 笔记.txt"},
+                         "description": "文件路径，如 ~/Desktop/笔记.txt 或 笔记.txt"},
                 "content": {"type": "string", "description": "要写入的文本内容"},
                 "append": {"type": "boolean",
                            "description": "true=追加到文件末尾，默认 false 覆盖写入"},

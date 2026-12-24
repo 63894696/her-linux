@@ -1,0 +1,9 @@
+# Core runtime dependencies
+aiohttp>=3.9
+Pillow>=10.0
+
+# Optional feature dependencies (install as needed):
+# edge-tts
+# sounddevice
+# PyQt6
+# rapidocr-onnxruntime

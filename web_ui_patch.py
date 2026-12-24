@@ -263,6 +263,60 @@ def _patch_pages_current(text: str) -> tuple[str, bool, list[str]]:
     return text, changed, missing
 
 
+def _patch_auto_toggle(text: str) -> tuple[str, bool]:
+    """在完全访问按钮旁增加全自动模式开关，调用 /os1/auto。"""
+    if "os1/auto" in text or "自动模式:开" in text:
+        return text, False
+    changed = False
+    # 默认状态增加 auto 字段
+    old_state = "full_access:!1};"
+    new_state = "full_access:!1,auto:!1};"
+    if old_state in text:
+        text = text.replace(old_state, new_state, 1)
+        changed = True
+    # 定位完全访问按钮块
+    marker = "完全访问:开"
+    idx = text.find(marker)
+    if idx < 0:
+        return text, changed
+    start = text.rfind("(0,f.jsx)(`button`", 0, idx)
+    if start < 0:
+        return text, changed
+    end = text.find("`})]", start)
+    if end < 0:
+        return text, changed
+    full_block = text[start:end + 4]  # button + trailing ]
+    button_only = full_block[:-1]  # drop trailing ]
+    auto_button = (button_only
+                   .replace("s.full_access", "s.auto")
+                   .replace("/os1/full_access", "/os1/auto")
+                   .replace("完全访问 已开启", "自动模式 已开启")
+                   .replace("完全访问 已关闭", "自动模式 已关闭")
+                   .replace("完全访问:开", "自动模式:开")
+                   .replace("完全访问:关", "自动模式:关")
+                   .replace("bottom:12,right:12", "bottom:44,right:12"))
+    new_block = button_only + "," + auto_button + "]"
+    text = text[:start] + new_block + text[end + 4:]
+    changed = True
+    return text, changed
+
+
+def _patch_control_layout(text: str) -> tuple[str, bool]:
+    """把右下角控件分层摆放，避免文字输入按钮挡住权限开关。"""
+    changed = False
+    pairs = [
+        ("style:{position:`fixed`,right:18,bottom:18,zIndex:60,width:44,height:44",
+         "style:{position:`fixed`,right:12,bottom:80,zIndex:60,width:44,height:44"),
+        ("style:{position:`fixed`,right:18,bottom:74,zIndex:60,width:`min(440px, 88vw)`",
+         "style:{position:`fixed`,right:12,bottom:132,zIndex:60,width:`min(440px, 88vw)`"),
+    ]
+    for old, new in pairs:
+        if old in text:
+            text = text.replace(old, new, 1)
+            changed = True
+    return text, changed
+
+
 def patch_bundle(path: str) -> bool:
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         text = fh.read()
@@ -275,6 +329,8 @@ def patch_bundle(path: str) -> bool:
     text, changed5 = _patch_playback_done(text)
     text, changed6 = _patch_speech_fallback(text)
     text, changed8, missing8 = _patch_pages_current(text)
+    text, changed9 = _patch_auto_toggle(text)
+    text, changed10 = _patch_control_layout(text)
     if text == original:
         return False
     tmp = path + ".tmp"
@@ -282,7 +338,7 @@ def patch_bundle(path: str) -> bool:
         fh.write(text)
     os.replace(tmp, path)
     return bool(changed1 or changed2 or changed3 or changed4 or changed5
-                or changed6 or changed7 or changed8)
+                or changed6 or changed7 or changed8 or changed9 or changed10)
 
 
 WEB_PATCH_MISSING: list[str] = []

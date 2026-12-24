@@ -179,6 +179,53 @@ def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
     assert (ui / "note.txt").read_text() == "hello"
 
 
+def test_execute_cua_draft_atspi_native_click(monkeypatch):
+    monkeypatch.setattr(vo, "_atspi_click_native", lambda window, element: True)
+    out = vo.execute_cua_draft({"kind": "click", "element": "Save", "window": "Editor"})
+    assert "已点击控件" in out
+
+
+def test_execute_cua_draft_atspi_click_fallback(monkeypatch):
+    import subprocess as _sp
+
+    def fake_run(cmd, *a, **k):
+        joined = " ".join(cmd) if isinstance(cmd, list) else str(cmd)
+        if "getwindowgeometry" in joined:
+            return _sp.CompletedProcess(
+                cmd, 0, stdout="Position: 1,2\nGeometry: 3x4\n", stderr="")
+        return _sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(vo, "_atspi_click_native", lambda window, element: False)
+    monkeypatch.setattr(vo, "_find_element_center", lambda window, element: (5, 6))
+    monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/xdotool" if x == "xdotool" else None)
+    monkeypatch.setattr(_sp, "run", fake_run)
+    out = vo.execute_cua_draft({"kind": "click", "element": "Save"})
+    assert "已点击" in out
+
+
+def test_execute_cua_draft_atspi_native_type(monkeypatch):
+    monkeypatch.setattr(vo, "_atspi_type_native",
+                        lambda window, element, text, replace=False: True)
+    out = vo.execute_cua_draft({"kind": "type", "text": "hi", "element": "Input",
+                                "window": "Editor"})
+    assert "已输入" in out
+
+
+def test_execute_cua_draft_atspi_type_fallback(monkeypatch):
+    import subprocess as _sp
+
+    def fake_run(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(vo, "_atspi_type_native",
+                        lambda window, element, text, replace=False: False)
+    monkeypatch.setattr(vo, "_find_element_center", lambda window, element: (5, 6))
+    monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/xdotool" if x == "xdotool" else None)
+    monkeypatch.setattr(_sp, "run", fake_run)
+    out = vo.execute_cua_draft({"kind": "type", "text": "hi", "element": "Input"})
+    assert "已输入" in out
+
+
 def test_migrate_ui_user_to_ui_conversation_turns(tmp_path, monkeypatch):
     monkeypatch.setattr(vo, "RUN_DIR", str(tmp_path))
     ui = tmp_path / "ui"
@@ -241,6 +288,28 @@ def test_t_blackboard_smoke(monkeypatch, tmp_path):
     monkeypatch.setattr(vo, "CUA_DIR", str(tmp_path / "cua"))
     import subprocess as _sp
     monkeypatch.setattr(_sp, "Popen", lambda *a, **k: None)
-    out = vo.t_blackboard("hello", shapes=["rect:10,10,20,20"], duration=3)
+    out = vo.t_blackboard("hello", shapes=["rect:10,10,20,20"], duration=3, background="black")
     assert "已打开黑板" in out
     assert "3 秒" in out
+
+
+def test_t_blackboard_screen_overlay_payload(monkeypatch, tmp_path):
+    import ast
+    import re
+    monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/python3" if x == "python3" else None)
+    monkeypatch.setattr(vo, "CUA_DIR", str(tmp_path / "cua"))
+    import subprocess as _sp
+    monkeypatch.setattr(_sp, "Popen", lambda *a, **k: None)
+    out = vo.t_blackboard("标注", shapes=["rect:1,2,3,4,#ffcc00", "arrow:5,6,7,8"],
+                          duration=4, background="overlay")
+    assert "当前屏幕背景" in out
+    scripts = list((tmp_path / "cua").glob("blackboard_*.py"))
+    assert len(scripts) == 1
+    code = scripts[0].read_text(encoding="utf-8")
+    assert "grabWindow(0)" in code
+    m = re.search(r"data = json\.loads\((.+)\)", code)
+    assert m
+    payload = json.loads(ast.literal_eval(m.group(1)))
+    assert payload["bg"] == "screen"
+    assert payload["fg"] == "#ff3b30"
+    assert payload["shapes"] == ["rect:1,2,3,4,#ffcc00", "arrow:5,6,7,8"]

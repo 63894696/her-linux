@@ -100,6 +100,24 @@ def test_patch_pages_reflect_current_setup(tmp_path):
     assert p.ensure_web_ui_patched(str(tmp_path)) == []
 
 
+def test_patch_control_layout_positions(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    path = assets / "index-abc123.js"
+    path.write_text(
+        "style:{position:`fixed`,right:18,bottom:18,zIndex:60,width:44,height:44};"
+        "style:{position:`fixed`,right:18,bottom:74,zIndex:60,width:`min(440px, 88vw)`}",
+        encoding="utf-8",
+    )
+    assert p.ensure_web_ui_patched(str(tmp_path)) == ["index-abc123.js"]
+    text = path.read_text(encoding="utf-8")
+    assert "right:12,bottom:80,zIndex:60,width:44,height:44" in text
+    assert "right:12,bottom:132,zIndex:60,width:`min(440px, 88vw)`" in text
+    assert "right:18,bottom:18" not in text
+    assert "right:18,bottom:74" not in text
+    assert p.ensure_web_ui_patched(str(tmp_path)) == []
+
+
 def test_patch_speech_fallback_removes_previous_await_patch(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()

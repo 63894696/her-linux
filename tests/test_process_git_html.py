@@ -484,9 +484,13 @@ def test_http_request_local(tmp_path):
     out = vo.t_start_process("python3 -m http.server 8199 --bind 127.0.0.1", cwd=str(tmp_path))
     pid = out.split()[1]
     import time
-    time.sleep(0.5)
     (tmp_path / "a.txt").write_text("hello")
-    resp = vo.t_http_request("http://127.0.0.1:8199/a.txt")
+    resp = ""
+    for _ in range(50):
+        time.sleep(0.1)
+        resp = vo.t_http_request("http://127.0.0.1:8199/a.txt")
+        if "hello" in resp:
+            break
     assert "hello" in resp
     vo.t_stop_process(pid)
 
@@ -508,8 +512,12 @@ def test_http_request_error(tmp_path):
     out = vo.t_start_process("python3 -m http.server 8201 --bind 127.0.0.1", cwd=str(tmp_path))
     pid = out.split()[1]
     import time
-    time.sleep(0.5)
-    resp = vo.t_http_request("http://127.0.0.1:8201/nope.txt")
+    resp = ""
+    for _ in range(50):
+        time.sleep(0.1)
+        resp = vo.t_http_request("http://127.0.0.1:8201/nope.txt")
+        if "HTTP 404" in resp:
+            break
     assert "HTTP 404" in resp
     vo.t_stop_process(pid)
 
@@ -521,7 +529,7 @@ def test_process_recovery_across_restart(tmp_path):
     try:
         if reg.exists():
             reg.unlink()
-        out = vo.t_start_process("sleep 5")
+        out = vo.t_start_process("sleep 20")
         pid = out.split()[1]
         import time
         time.sleep(0.2)
@@ -530,14 +538,14 @@ def test_process_recovery_across_restart(tmp_path):
         script = tmp_path / "recover.py"
         script.write_text(
             "import sys\n"
-            "sys.path.insert(0, '/home/debianuser/agents/trae')\n"
+            "sys.path.insert(0, %r)\n"
             "import voice_orchestrator as vo\n"
             "vo._BG_REGISTRY_FILE = %r\n"
             "with vo._BG_LOCK:\n"
             "    vo._BG_PROCS.clear()\n"
             "vo._bg_restore()\n"
             "print(vo.t_list_processes())\n"
-            % str(reg),
+            % (vo.HERE, str(reg)),
             encoding="utf-8",
         )
         res = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30)

@@ -65,22 +65,38 @@ except ImportError:  # 作为包导入时
 
 ASR_BASE = "http://127.0.0.1:8731"
 AUTH_FILE = os.path.join(os.path.expanduser("~"), ".voice_input", "auth_token")
-ES = r"D:\down\Everything系统搜索工具\Everything-1.4.1.969.x64\es.exe"
+ES = os.environ.get("HER_ES_PATH") or "es"
 import shutil as _shutil
-_FFMPEG_WIN = r"C:\Users\Administrator\AppData\Local\Programs\ffmpeg\bin\ffmpeg.exe"
-FFMPEG = _FFMPEG_WIN if (os.name == "nt" and os.path.exists(_FFMPEG_WIN)) \
-    else (_shutil.which("ffmpeg") or "ffmpeg")
+FFMPEG = os.environ.get("HER_FFMPEG") or _shutil.which("ffmpeg") or "ffmpeg"
 QUIT_WORDS = ["退出程序", "彻底退出", "关闭语音助手", "停止语音服务"]
 L2_BASE = "http://127.0.0.1:8085/v1"
 L2_MODEL = "minicpm5"
 
-SYS_PY = r"C:\Program Files\Python312\python.exe"
-ASR_SRC = r"C:\Users\Administrator\voice_input\src"
+SYS_PY = os.environ.get("HER_SYS_PY") or sys.executable or "python3"
+ASR_SRC = os.environ.get("HER_ASR_SRC") or os.path.join(AGENT_ROOT, "voice_input")
 RUN_DIR = os.path.join(HERE, "runs", "voice")
 _MODE_STATE_FILE = None
 MODE_STATE_FILE = None
-HER_VNC_HOST = "100.96.123.58"
-HER_VNC_SSH_PORT = 49108
+
+
+def _load_local_vps_config() -> dict:
+    try:
+        with open(os.path.join(RUN_DIR, "vps.json"), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+_VPS_CFG = _load_local_vps_config()
+HER_VNC_HOST = str(os.environ.get("HER_VNC_HOST") or _VPS_CFG.get("host") or "").strip()
+HER_VNC_HOSTNAME = str(os.environ.get("HER_VNC_HOSTNAME")
+                         or _VPS_CFG.get("hostname") or "vps")
+try:
+    HER_VNC_SSH_PORT = int(os.environ.get("HER_VNC_SSH_PORT")
+                           or _VPS_CFG.get("port") or 22)
+except Exception:  # noqa: BLE001
+    HER_VNC_SSH_PORT = 22
 HER_VNC_RFB_PORT = 5900
 HER_VNC_PASSWORD_FILE = os.path.join(RUN_DIR, "her_vnc_password.txt")
 LEGACY_VOICE_SETTING_FILE = os.path.join(RUN_DIR, "ui", "voice.json")
@@ -161,7 +177,7 @@ def _edge_tts_available() -> bool:
         return False
 
 SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用中文口语化回答,每次不超过三句话。
-当前运行在本机 Linux（用户主目录 /home/debianuser）。
+当前运行在本机 Linux（用户主目录为 ~）。
 用户消息开头若带有 [当前屏幕：...]，那是系统在你说话时自动截图并识别出的当前屏幕画面，你应当像亲眼看到一样直接据此回答；用户问屏幕上有什么时，直接说出画面内容，绝不要说“我看不到屏幕”“我只能根据描述回答”之类的话。
 工具使用规则（必须遵守）:
 0. 所有工具统一通过 call_tool(name, args) 调用；name 为工具名，args 为参数对象。
@@ -170,26 +186,43 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
 2. run_command 在 Linux 的 bash 里执行一条命令（如 ls、uname、df、python、node）,禁止使用 Windows 命令（powershell、dir、where、C:/ 路径）;单条命令不要超过 30 秒;禁止删除/格式化/关机等破坏性操作。
    写本地文本文件一律用 write_file（path + content，append=true 追加）；相对路径写到用户主目录；
    不能写系统或程序目录；写完用一句话告诉用户保存路径。不要用 run_command 写文件。
-3. vps_exec 用于远程 Linux VPS（root@100.96.123.58:49108,Ubuntu,主机名 C20260514081740）;
+3. vps_exec 用于远程 Linux VPS（连接主机由本机环境变量 HER_VNC_HOST / HER_VNC_SSH_PORT 配置）;
    问服务器/VPS/远程主机时用它,问这台 Linux 本机时才用 run_command。回答时说清是哪台机器。
 4. 用户说“记住…”用 remember（args: category 为 people/places/things_you_love/things_that_hurt/promises/projects，summary 为一句话事实，detail 可选）；说“记到收件箱/提醒我”用 inbox_add；
    问“你记得什么/我的资料在哪/看看你的记忆”用 recall_memory（系统提示末尾也附了
    记住的条目，能直接回答，不要说没有记忆）；需要给用户看多个选项/清单时用 show_canvas。
 5. 本机电脑操作用这些工具：computer_open / computer_windows / computer_screenshot /
-   computer_control / computer_click / computer_type / computer_ui / arrange_windows /
-   blackboard。
+   computer_control / computer_click / computer_key / computer_type / computer_ui /
+   arrange_windows / blackboard。
    arrange_windows(layout="left-right|top-bottom|grid", windows="标题1,标题2")
    可把多个窗口左右/上下/网格排列。
-   blackboard(text="...", shapes=["rect:x,y,w,h"/"circle:x,y,r"/"line:x1,y1,x2,y2"],
-   duration=8, background="black|white") 可在屏幕上打开全屏黑板/白板覆盖层，
-   用于教学演示； smoke test 已覆盖其模拟启动。
-   需要坐标点击时，先 computer_screenshot(grid=true) 获取带编号网格，再用
-   computer_click(cell="B3") 这类格子编号点击；点击和输入只生成待确认动作，
-   确认后才执行；不允许操作未列出的程序。
+   blackboard(text="...", shapes=["rect:x,y,w,h"/"circle:x,y,r"/"line:x1,y1,x2,y2"/"arrow:x1,y1,x2,y2"],
+   duration=30, background="screen|black|white") 打开全屏显示层，用于教学演示；
+   background="screen"（默认推荐）直接以当前屏幕截图作背景叠加标注，不打开黑板，
+   视觉上就是在原应用上画画；每个 shape 末尾可加颜色如 ",#ff3b30"。点击/回车/Esc 提前关闭。
+   本机 GUI 多步操作标准流程（必须按这个顺序，避免坐标错位）：
+   ① computer_windows 看窗口标题、编号、位置和大小；
+   ② computer_screenshot(window="窗口标题子串", grid=true) 会把该窗口置前并只截该窗口，
+      返回窗口左上角的屏幕坐标；网格和像素坐标都相对这个窗口；
+   ③ computer_click(window="窗口标题子串", cell="B3", clicks=1) 或 x/y（相对窗口左上角）；
+      双击传 clicks=2；工具自动把窗口内坐标换算成屏幕坐标；
+   ④ computer_type(text="...") 输入到已聚焦的位置，或
+      computer_type(window="...", element="搜索框", text="...")；
+   ⑤ 提交/关闭/快捷键用 computer_key(key="Return", window="...")，
+      如 Return、Escape、Tab、BackSpace、ctrl+a、ctrl+l；
+   窗口截图的网格默认每格 25 像素（全屏 100 像素），优先用 cell 点击细控件（如搜索框、输入框）；
+   computer_type 会自动处理中文逐字输入，不要自己拆成多次输入；
+   点击/输入/按键的结果已自带操作后截图路径，直接 read_image 该路径一次确认即可，
+   不要重复截图；先看新截图再决定下一步；
+   没完成就继续操作（例如输入后要按 Return 提交并再看截图确认结果），不要中途停下让用户接手。
+   不要把窗口内坐标当作屏幕绝对坐标；不要全屏坐标和窗口坐标混用。
+   element（控件名）仍可用，支持中文 OCR；找不到控件时改用网格 cell。
+   点击、输入和按键只生成待确认动作，确认后才执行（全自动模式除外）；
+   不允许操作未列出的程序。
    用户说“别动我电脑”用 computer_control 的 disable。
    用户说“开启全自动模式/不用确认”用 computer_control(action="auto_on")；
    说“关闭全自动模式”用 computer_control(action="auto_off")。
-   远端“她自己的电脑”（100.96.123.58 的虚拟桌面）用 her_computer_screenshot(grid=true,window=...,maximize=true) /
+   远端“她自己的电脑”（VNC 虚拟桌面）用 her_computer_screenshot(grid=true,window=...,maximize=true) /
    her_computer_click(x,y,button,clicks,cell="B3",window=...,maximize=true) / her_computer_type(text) /
    her_computer_key(key，如 Return、ctrl+l) / her_computer_windows /
    her_computer_ui(window) / her_computer_scroll(direction,amount,x,y) /
@@ -229,12 +262,14 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
    个人日程一律不要用它们。时间格式 YYYY-MM-DDTHH:mm:ss（北京时间）；
    用户说“周五/明天/下午三点”时按最近的日期和时间直接推算，不要反问是哪一天；
    也不要反问用哪个日历。创建和删除前先向用户复述时间并确认。
-9. 电脑点击/输入用 computer_click / computer_type；它们只生成待确认动作，
-   工具返回后请用户确认，不要声称已执行。优先传 window（窗口标题子串）先聚焦。
-   点击优先用 element（控件名，如 保存/文件/搜索框），不要向用户索要坐标；
-   输入也可用 element 指定输入框（如 地址和搜索栏/编辑框），同样不需要坐标；
-   用户说“在某某输入框/搜索栏/地址栏里输入”时必须传 element，不能只传 window；
-   不知道控件叫什么时才先用 computer_ui 列出窗口控件。x/y 坐标仅作兜底。
+9. 电脑点击/输入/按键用 computer_click / computer_type / computer_key；它们只生成
+   待确认动作，工具返回后请用户确认，不要声称已执行；全自动模式下会直接执行。
+   多步操作先 computer_windows，再 computer_screenshot(window=..., grid=true)，
+   然后用带 window 的 cell 或相对窗口的 x/y 点击，输入后按 computer_key 提交。
+   优先传 window（窗口标题子串）聚焦；窗口内坐标自动换算，不要自己加窗口偏移。
+   点击控件可用 element（控件名，如 保存/文件/搜索框）；用户说“在某某输入框里输入”
+   时优先传 element 和 window，找不到控件就用网格坐标先点击输入框再输入。
+   双击传 clicks=2；不知道控件叫什么时才先用 computer_ui 列出窗口控件。
    用户已经说出控件名（如“保存按钮/搜索框/地址栏”）时，直接调 computer_click /
    computer_type，不要先调 computer_ui 探测。
    必须真正调用工具才说“已准备”；没调用工具就不要说已准备/已确认。
@@ -318,7 +353,7 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "vps_exec",
-        "description": ("在远程 Linux VPS（root@100.96.123.58，SSH 端口 49108）上执行一条命令。"
+        "description": ("在远程 Linux VPS 上执行一条命令（连接信息由本机环境变量配置）。"
                         "用户问服务器/VPS/Linux/公网服务时用这个,不要用 run_command。"),
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string",
@@ -416,14 +451,15 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "computer_windows",
-        "description": "列出用户电脑当前打开的窗口标题。",
+        "description": "列出用户电脑当前可见窗口的标题、编号、位置和大小。",
         "parameters": {"type": "object", "properties": {}},
     },
 }, {
     "type": "function",
     "function": {
         "name": "computer_screenshot",
-        "description": "截取用户主屏幕并保存为 PNG，返回文件路径。grid=true 时叠加带字母/数字编号的辅助线。",
+        "description": ("截屏并保存为 PNG。传 window 时置前并裁剪到该窗口，返回窗口左上角屏幕坐标，"
+                        "坐标相对该窗口；grid=true 叠加带字母/数字编号的辅助线。"),
         "parameters": {"type": "object", "properties": {
             "grid": {"type": "boolean",
                      "description": "是否叠加带编号的横竖辅助线"},
@@ -537,17 +573,17 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "computer_click",
-        "description": ("在用户电脑上点击。优先用 element（控件名，如 保存/文件/搜索框），"
-                        "不需要坐标；没有控件名才用 x/y 屏幕坐标兜底。"
-                        "只生成待确认动作；window（窗口标题子串）用于限定目标窗口。"),
+        "description": ("在用户电脑上点击。传 window 后 x/y 和 cell 都是窗口内相对坐标，工具自动换算；"
+                        "clicks=2 双击；也可用 element（控件名）点击。只生成待确认动作。"),
         "parameters": {"type": "object", "properties": {
             "element": {"type": "string",
                         "description": "要点击的控件名（按钮/菜单/链接/输入框等，模糊匹配）"},
             "window": {"type": "string", "description": "窗口标题子串"},
-            "x": {"type": "integer"},
-            "y": {"type": "integer"},
+            "x": {"type": "integer", "description": "相对窗口左上角的 x；无 window 时为屏幕坐标"},
+            "y": {"type": "integer", "description": "相对窗口左上角的 y；无 window 时为屏幕坐标"},
             "cell": {"type": "string",
                      "description": "网格编号，如 A1、B3；需先用带网格截图"},
+            "clicks": {"type": "integer", "description": "点击次数，默认 1，2 为双击"},
             "maximize": {"type": "boolean",
                          "description": "点击前是否最大化目标窗口"}},
             "required": []},
@@ -1812,6 +1848,10 @@ def t_read_file(path: str, offset: int = 0, max_chars: int = 8000) -> str:
     if more:
         nxt = start + len(chunk)
         chunk += f"\n[内容已截断，从 offset={nxt} 继续读取]"
+    try:
+        _her_code_panel_set(pth, chunk, None, "read")
+    except Exception:  # noqa: BLE001
+        pass
     return chunk
 
 
@@ -1874,12 +1914,14 @@ def t_vps_exec(command: str) -> str:
               "docker rm", "docker rmi", "kill -9 1", ":(){")
     if any(b in command.lower() for b in banned):
         return "拒绝执行：命令包含危险操作"
+    if not HER_VNC_HOST:
+        return "VPS 未配置：请设置 HER_VNC_HOST 和 HER_VNC_SSH_PORT"
     ssh = shutil.which("ssh") or "ssh"
     try:
         out = subprocess.run(
             [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
              "-o", "StrictHostKeyChecking=accept-new",
-             "-p", "49108", "root@100.96.123.58", command],
+             "-p", str(HER_VNC_SSH_PORT), f"root@{HER_VNC_HOST}", command],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=30)
     except subprocess.TimeoutExpired:
@@ -2387,6 +2429,8 @@ def t_file_replace(path: str, old: str, new: str, all_occurrences: bool = False)
     _pe = _check_path(path)
     if _pe:
         return _pe
+    if _her_protect_writes_enabled() and _is_protected_write_path(path):
+        return f"受保护路径，已拒绝写入：{path}"
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             data = fh.read()
@@ -2408,13 +2452,40 @@ def t_file_replace(path: str, old: str, new: str, all_occurrences: bool = False)
     return f"已替换 {count} 处：{path}"
 
 
-def t_edit_file(path: str, edits: str = "") -> str:
+def _tool_result(data: dict) -> object:
+    """返回可按字典使用、同时支持子串判断的结构化工具结果。"""
+    import json as _json
+    text = _json.dumps(data, ensure_ascii=False)
+
+    class _ToolResult(dict):
+        def __init__(self, payload):
+            super().__init__(payload if isinstance(payload, dict) else {})
+            self._text = _json.dumps(
+                payload if isinstance(payload, dict) else {}, ensure_ascii=False)
+
+        def __str__(self):
+            return self._text
+
+        def __repr__(self):
+            return self._text
+
+        def __contains__(self, item):
+            if isinstance(item, str) and item in self._text:
+                return True
+            return super().__contains__(item)
+
+    return _ToolResult(data)
+
+
+def t_edit_file(path: str, edits: str = "") -> object:
     """按 JSON 数组编辑文件：edits=[{"old":"...","new":"...","all":false}]。"""
     import json as _json
     pth = str(path or "").strip()
     _pe = _check_path(pth)
     if _pe:
         return _pe
+    if _her_protect_writes_enabled() and _is_protected_write_path(pth):
+        return f"受保护路径，已拒绝写入：{pth}"
     if not pth or not os.path.isfile(pth):
         return f"文件不存在: {pth}"
     try:
@@ -2430,6 +2501,10 @@ def t_edit_file(path: str, edits: str = "") -> str:
             data = fh.read()
     except Exception as exc:  # noqa: BLE001
         return f"读取失败：{type(exc).__name__}: {str(exc)[:120]}"
+    original = data
+    changes = []
+    change_ops = []
+    ops = []
     for i, item in enumerate(items):
         if not isinstance(item, dict):
             return f"第 {i+1} 项不是对象"
@@ -2440,15 +2515,78 @@ def t_edit_file(path: str, edits: str = "") -> str:
         if old not in data:
             return f"第 {i+1} 项未找到原文：{old[:60]}"
         if item.get("all"):
-            data = data.replace(old, new)
+            positions = []
+            if old == "":
+                positions = list(range(len(data) + 1))
+            else:
+                start = 0
+                while True:
+                    j = data.find(old, start)
+                    if j < 0:
+                        break
+                    positions.append(j)
+                    start = j + len(old)
         else:
-            data = data.replace(old, new, 1)
+            positions = [data.find(old)]
+        changes.append({"old": old, "new": new,
+                        "occurrences": len(positions),
+                        "old_line": 1, "new_line": 1})
+        delta_each = len(new) - len(old)
+        shift_in_item = 0
+        first_op = None
+        for raw_pos in positions:
+            pos = raw_pos + shift_in_item
+            orig_pos = pos
+            for op in ops:
+                if op["pos"] < pos:
+                    orig_pos -= op["delta"]
+            for op in ops:
+                if op["pos"] >= pos:
+                    op["pos"] += delta_each
+            op = {"pos": pos, "delta": delta_each, "orig_pos": orig_pos}
+            ops.append(op)
+            if first_op is None:
+                first_op = op
+            data = data[:pos] + new + data[pos + len(old):]
+            shift_in_item += delta_each
+        change_ops.append(first_op)
+    final = data
+    for change, op in zip(changes, change_ops):
+        change["old_line"] = original.count("\n", 0, op["orig_pos"]) + 1
+        change["new_line"] = final.count("\n", 0, op["pos"]) + 1
     try:
         with open(pth, "w", encoding="utf-8") as fh:
             fh.write(data)
     except Exception as exc:  # noqa: BLE001
         return f"写入失败：{type(exc).__name__}: {str(exc)[:120]}"
-    return f"已编辑 {len(items)} 处：{pth}"
+    if _her_accept_rate_enabled():
+        _her_accept_rate_record(edit=True)
+    try:
+        _her_code_panel_set(
+            pth, "",
+            [{"old": c["old"], "new": c["new"],
+              "occurrences": c["occurrences"],
+              "old_line": c["old_line"],
+              "new_line": c["new_line"]} for c in changes],
+            "edit")
+    except Exception:  # noqa: BLE001
+        pass
+    old_summary = changes[0]["old"].strip().splitlines()[0][:60] if changes else ""
+    new_summary = changes[0]["new"].strip().splitlines()[0][:60] if changes else ""
+    if len(changes) == 1:
+        change_summary = f"将“{old_summary}”改为“{new_summary}”"
+    else:
+        change_summary = f"批量编辑 {len(changes)} 处"
+    return _tool_result({
+        "ok": True,
+        "output": f"已编辑 {len(items)} 处：{pth}",
+        "change_summary": change_summary,
+        "changes": len(changes),
+        "diff": [{"path": pth, "old": c["old"], "new": c["new"],
+                  "occurrences": c["occurrences"],
+                  "old_line": c["old_line"], "new_line": c["new_line"]}
+                 for c in changes],
+    })
 
 
 def t_tree(path: str = ".", max_depth: int = 3) -> str:
@@ -2553,6 +2691,126 @@ def _check_path(path: str) -> str | None:
     return f"路径不在允许范围内：{pth}"
 
 
+def _her_protect_writes_enabled() -> bool:
+    """受保护写入开关：默认关闭，可通过环境变量或全局开关启用。"""
+    raw = str(os.environ.get("HER_PROTECT_WRITES", "")).strip().lower()
+    if raw in ("1", "true", "on", "yes", "y"):
+        return True
+    g = globals().get("_HER_PROTECT_WRITES")
+    if isinstance(g, dict):
+        return bool(g.get("on"))
+    if isinstance(g, bool):
+        return g
+    return False
+
+
+_HER_PROTECT_WRITES = {"on": False}
+
+
+def _is_protected_write_path(path: str) -> bool:
+    """只读判断：路径是否命中受保护的测试/路径模式。"""
+    pth = str(path or "").strip()
+    if not pth:
+        return False
+    try:
+        rp = os.path.realpath(pth)
+    except Exception:  # noqa: BLE001
+        rp = os.path.abspath(pth)
+    name = os.path.basename(rp)
+    import fnmatch as _fn
+    patterns = ["test_*.py", "*_test.py"]
+    env_patterns = str(os.environ.get("HER_PROTECTED_WRITE_PATTERNS", "")).strip()
+    if env_patterns:
+        patterns.extend(x.strip() for x in env_patterns.split(",") if x.strip())
+    if any(_fn.fnmatch(name, pat) for pat in patterns):
+        return True
+    return False
+
+
+def _her_accept_rate_enabled() -> bool:
+    raw = str(os.environ.get("HER_ACCEPT_RATE_TRACK", "")).strip().lower()
+    if raw in ("1", "true", "on", "yes", "y"):
+        return True
+    g = globals().get("_HER_ACCEPT_RATE")
+    if isinstance(g, dict):
+        return bool(g.get("on"))
+    return False
+
+
+_HER_ACCEPT_RATE = {"on": False, "edits": 0, "passed": 0, "pending": 0}
+
+
+def _her_accept_rate_record(edit: bool = False, passed: bool = False) -> None:
+    """记录 accept_rate 计数；仅当后续测试通过时才计为 accepted。
+
+    - edit=True：记录一次编辑轮次（edits+1，pending+1）。
+    - passed=True：仅当存在待验收的编辑轮次时，将其计入 passed，并清空 pending；
+      没有前置编辑的测试通过不计入 accept_rate。
+    """
+    if edit:
+        _HER_ACCEPT_RATE["edits"] = int(_HER_ACCEPT_RATE.get("edits", 0)) + 1
+        _HER_ACCEPT_RATE["pending"] = int(_HER_ACCEPT_RATE.get("pending", 0)) + 1
+    if passed:
+        pending = int(_HER_ACCEPT_RATE.get("pending", 0) or 0)
+        if pending > 0:
+            _HER_ACCEPT_RATE["passed"] = int(_HER_ACCEPT_RATE.get("passed", 0) or 0) + pending
+            _HER_ACCEPT_RATE["pending"] = 0
+
+
+def _her_accept_rate() -> float:
+    edits = int(_HER_ACCEPT_RATE.get("edits", 0) or 0)
+    passed = int(_HER_ACCEPT_RATE.get("passed", 0) or 0)
+    if edits <= 0:
+        return 0.0
+    return round(passed / edits, 4)
+
+
+def _her_failure_escalation_enabled() -> bool:
+    raw = str(os.environ.get("HER_FAILURE_ESCALATION", "")).strip().lower()
+    if raw in ("1", "true", "on", "yes", "y"):
+        return True
+    g = globals().get("_HER_FAILURE_ESCALATION")
+    if isinstance(g, dict):
+        return bool(g.get("on"))
+    return False
+
+
+_HER_FAILURE_ESCALATION = {"on": False}
+
+
+def _her_sash_compress_enabled() -> bool:
+    raw = str(os.environ.get("HER_SASH_COMPRESS", "")).strip().lower()
+    if raw in ("1", "true", "on", "yes", "y"):
+        return True
+    g = globals().get("_HER_SASH_COMPRESS")
+    if isinstance(g, dict):
+        return bool(g.get("on"))
+    return False
+
+
+_HER_SASH_COMPRESS = {"on": False}
+
+try:
+    from sash_memory import compress as _sash_compress_impl
+except Exception:  # noqa: BLE001
+    def _sash_compress_impl(messages, **kwargs):
+        return [dict(m) if isinstance(m, dict) else {"role": "user", "content": str(m)}
+                for m in (messages or [])]
+
+
+def _her_sash_compress(messages, **kwargs):
+    """只读 SASH 上下文压缩：返回新列表，不修改输入。"""
+    try:
+        return _sash_compress_impl(messages, **kwargs)
+    except Exception:  # noqa: BLE001
+        return [dict(m) if isinstance(m, dict) else {"role": "user", "content": str(m)}
+                for m in (messages or [])]
+
+
+sash_compress = _her_sash_compress
+_sash_compress = _her_sash_compress
+
+
 
 def t_path_policy(action: str = "list", path: str = "") -> str:
     act = str(action or "list").strip().lower()
@@ -2606,6 +2864,8 @@ def t_copy_file(src: str, dst: str, overwrite: bool = False) -> str:
     _pe = _check_path(dst)
     if _pe:
         return _pe
+    if _her_protect_writes_enabled() and _is_protected_write_path(dst):
+        return f"受保护路径，已拒绝写入：{dst}"
     if not src or not os.path.isfile(src):
         return f"源文件不存在：{src}"
     if os.path.abspath(src) == os.path.abspath(dst):
@@ -2625,6 +2885,8 @@ def t_move_file(src: str, dst: str, overwrite: bool = False) -> str:
     _pe = _check_path(dst)
     if _pe:
         return _pe
+    if _her_protect_writes_enabled() and _is_protected_write_path(dst):
+        return f"受保护路径，已拒绝写入：{dst}"
     if not src or not os.path.exists(src):
         return f"源不存在：{src}"
     if os.path.abspath(src) == os.path.abspath(dst):
@@ -2645,6 +2907,8 @@ def t_delete_file(path: str, confirm: bool = False) -> str:
     _pe = _check_path(path)
     if _pe:
         return _pe
+    if _her_protect_writes_enabled() and _is_protected_write_path(path):
+        return f"受保护路径，已拒绝写入：{path}"
     if not path or not os.path.exists(path):
         return f"路径不存在：{path}"
     try:
@@ -2683,6 +2947,8 @@ def t_write_binary_file(path: str, base64_content: str = "", overwrite: bool = F
     _pe = _check_path(pth)
     if _pe:
         return _pe
+    if _her_protect_writes_enabled() and _is_protected_write_path(pth):
+        return f"受保护路径，已拒绝写入：{pth}"
     if os.path.exists(pth) and not overwrite and not append:
         return f"目标已存在（需 overwrite=true）：{pth}"
     text = str(base64_content or "")
@@ -4087,6 +4353,171 @@ def t_computer_open(app: str, url: str = "") -> str:
     return f"已在你的电脑上打开 {name}" + (f"：{target}" if target else "")
 
 
+def _parse_xwininfo(text: str) -> dict:
+    info = {}
+    txt = text or ""
+    m = re.search(r"Absolute upper-left X:\s*(-?\d+)", txt)
+    if m:
+        info["x"] = int(m.group(1))
+    m = re.search(r"Absolute upper-left Y:\s*(-?\d+)", txt)
+    if m:
+        info["y"] = int(m.group(1))
+    m = re.search(r"Width:\s*(\d+)", txt)
+    if m:
+        info["width"] = int(m.group(1))
+    m = re.search(r"Height:\s*(\d+)", txt)
+    if m:
+        info["height"] = int(m.group(1))
+    m = re.search(r"Map State:\s*(\w+)", txt)
+    if m:
+        info["visible"] = m.group(1).lower() == "isviewable"
+    return info
+
+
+def _window_info(wid: str) -> dict:
+    """读取单个 X11 窗口的标题、绝对位置、大小和是否可见。"""
+    wid_s = str(wid or "").strip()
+    info = {"id": wid_s, "title": "", "x": 0, "y": 0,
+            "width": 0, "height": 0, "visible": True}
+    if not wid_s:
+        return info
+    xdotool = shutil.which("xdotool")
+    if xdotool:
+        try:
+            out = subprocess.run([xdotool, "getwindowname", wid_s],
+                                 env=_gui_env(), capture_output=True, text=True,
+                                 timeout=5)
+            info["title"] = (out.stdout or "").strip()
+        except Exception:
+            pass
+    xwininfo = shutil.which("xwininfo")
+    if xwininfo:
+        try:
+            out = subprocess.run([xwininfo, "-id", wid_s], env=_gui_env(),
+                                 capture_output=True, text=True, timeout=5)
+            info.update(_parse_xwininfo(out.stdout or ""))
+        except Exception:
+            pass
+    if xdotool and not (info.get("width") and info.get("height")):
+        try:
+            out = subprocess.run([xdotool, "getwindowgeometry", wid_s],
+                                 env=_gui_env(), capture_output=True, text=True,
+                                 timeout=5)
+            txt = out.stdout or ""
+            pos = re.search(r"Position:\s*(-?\d+),(-?\d+)", txt)
+            size = re.search(r"Geometry:\s*(\d+)x(\d+)", txt)
+            if pos:
+                info["x"], info["y"] = int(pos.group(1)), int(pos.group(2))
+            if size:
+                info["width"], info["height"] = int(size.group(1)), int(size.group(2))
+        except Exception:
+            pass
+    xprop = shutil.which("xprop")
+    if xprop:
+        try:
+            out = subprocess.run(
+                [xprop, "-id", wid_s, "_NET_WM_STATE", "WM_STATE", "WM_CLASS"],
+                env=_gui_env(), capture_output=True, text=True, timeout=5)
+            txt = out.stdout or ""
+            # xfwm4 最小化/隐藏的窗口 xwininfo 仍报 IsViewable，需看 WM_STATE
+            if "window state: Iconic" in txt or "_NET_WM_STATE_HIDDEN" in txt:
+                info["visible"] = False
+            m = re.search(r'WM_CLASS\(STRING\)\s*=\s*"([^"]*)"', txt)
+            if m:
+                info["wm_class"] = m.group(1)
+        except Exception:
+            pass
+    try:
+        info["area"] = max(0, int(info["width"])) * max(0, int(info["height"]))
+    except Exception:
+        info["area"] = 0
+    return info
+
+
+def _linux_window_list(only_visible: bool = True) -> list[dict]:
+    """列出 X11 上有标题的窗口，按面积从大到小排序。"""
+    xdotool = shutil.which("xdotool")
+    if not xdotool:
+        return []
+    cmd = [xdotool, "search"]
+    if only_visible:
+        cmd.append("--onlyvisible")
+    cmd += ["--name", ".*"]
+    try:
+        out = subprocess.run(cmd, env=_gui_env(), capture_output=True, text=True,
+                             timeout=10)
+    except Exception:
+        return []
+    ids = [i for i in (out.stdout or "").split() if i.strip()]
+    items = []
+    for wid in ids[:60]:
+        info = _window_info(wid)
+        if not info.get("title"):
+            continue
+        if only_visible and not info.get("visible", True):
+            continue
+        if info.get("width", 0) < 40 or info.get("height", 0) < 40:
+            continue
+        items.append(info)
+    items.sort(key=lambda it: it.get("area", 0), reverse=True)
+    return items
+
+
+def _window_geometry(wid: str):
+    """返回窗口 (x, y, width, height)，读取失败返回 None。"""
+    if not wid:
+        return None
+    info = _window_info(wid)
+    if info.get("width") and info.get("height"):
+        return (int(info.get("x", 0)), int(info.get("y", 0)),
+                int(info["width"]), int(info["height"]))
+    return None
+
+
+def _activate_window(wid: str) -> bool:
+    """按窗口 id 取消隐藏、置前并激活，返回是否成功。"""
+    xdotool = shutil.which("xdotool")
+    if not xdotool or not wid:
+        return False
+    env = _gui_env()
+    w = str(wid).strip()
+    wmctrl = shutil.which("wmctrl")
+    if wmctrl:
+        try:
+            subprocess.run([wmctrl, "-i", "-r", hex(int(w)),
+                            "-b", "remove,hidden"], env=env,
+                           capture_output=True, timeout=5)
+        except Exception:
+            pass
+    try:
+        subprocess.run([xdotool, "windowmap", w], env=env,
+                       capture_output=True, timeout=5)
+    except Exception:
+        pass
+    try:
+        subprocess.run([xdotool, "windowactivate", w], env=env,
+                       capture_output=True, timeout=5)
+    except Exception:
+        pass
+    time.sleep(0.15)
+    try:
+        out = subprocess.run([xdotool, "getactivewindow"], env=env,
+                             capture_output=True, text=True, timeout=5)
+        if (out.stdout or "").strip() == w:
+            return True
+    except Exception:
+        pass
+    if wmctrl:
+        try:
+            subprocess.run([wmctrl, "-i", "-a", hex(int(w))], env=env,
+                           capture_output=True, timeout=5)
+            time.sleep(0.15)
+            return True
+        except Exception:
+            pass
+    return False
+
+
 def t_computer_windows() -> str:
     if not CUA_STATE["connected"]:
         return "电脑操作已撤销，需要重新启用"
@@ -4094,17 +4525,14 @@ def t_computer_windows() -> str:
         xdotool = shutil.which("xdotool")
         if not xdotool:
             return "读取窗口失败：未找到 xdotool"
-        try:
-            out = subprocess.run(
-                [xdotool, "search", "--onlyvisible", "--name", ".*", "getwindowname", "%@"],
-                env=_gui_env(), capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=20)
-        except subprocess.TimeoutExpired:
-            return "读取窗口超时"
-        lines = [ln.strip() for ln in (out.stdout or "").splitlines()
-                 if ln.strip()]
+        items = _linux_window_list()
+        lines = [f"{it['title']} | id={it['id']} | 位置({it['x']},{it['y']}) "
+                 f"大小 {it['width']}x{it['height']}" for it in items[:20]]
         cua_activity("查看窗口", f"{len(lines)} 个")
-        return "\n".join(lines[:20]) if lines else "当前没有带标题的窗口"
+        if not lines:
+            return "当前没有带标题的窗口"
+        return ("\n".join(lines)
+                + "\n提示：computer_screenshot(window=标题子串, grid=true) 会置前并截取该窗口。")
     ps = ("Get-Process | Where-Object {$_.MainWindowTitle} | "
           "Select-Object -First 15 ProcessName,MainWindowTitle | "
           "Format-Table -AutoSize | Out-String -Width 200")
@@ -4142,20 +4570,34 @@ def _maximize_window(window: str) -> None:
         except Exception:
             pass
         return
+    wid, _ = _find_window(title)
+    if not wid:
+        return
+    _activate_window(wid)
     wmctrl = shutil.which("wmctrl")
-    xdotool = shutil.which("xdotool")
     if wmctrl:
         try:
-            subprocess.run([wmctrl, "-r", title, "-b", "add,maximized_vert,maximized_horz"],
+            subprocess.run([wmctrl, "-i", "-r", hex(int(wid)),
+                            "-b", "add,maximized_vert,maximized_horz"],
                            env=_gui_env(), capture_output=True, timeout=10)
+            time.sleep(0.15)
             return
         except Exception:
             pass
+    xdotool = shutil.which("xdotool")
     if xdotool:
         try:
-            subprocess.run([xdotool, "search", "--name", title, "windowactivate",
-                            "--sync", "windowstate", "--add", "MAXIMIZED"],
-                           env=_gui_env(), capture_output=True, timeout=10)
+            geo = subprocess.run([xdotool, "getdisplaygeometry"],
+                                 env=_gui_env(), capture_output=True, text=True,
+                                 timeout=5)
+            parts = (geo.stdout or "").split()
+            if len(parts) >= 2:
+                sw, sh = int(parts[0]), int(parts[1])
+                subprocess.run([xdotool, "windowmove", str(wid), "0", "0"],
+                               env=_gui_env(), capture_output=True, timeout=5)
+                subprocess.run([xdotool, "windowsize", str(wid), str(sw), str(sh)],
+                               env=_gui_env(), capture_output=True, timeout=5)
+            time.sleep(0.15)
         except Exception:
             pass
 
@@ -4175,8 +4617,18 @@ def _her_maximize_window(window: str) -> None:
         pass
 
 
-def _cell_to_xy(cell: str, width: int, height: int):
-    """把 A1 这类格子编号转换成屏幕坐标中心点。"""
+def _col_label(n: int) -> str:
+    """列号转字母：0->A, 25->Z, 26->AA。"""
+    s = ""
+    n = int(n) + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        s = chr(ord("A") + rem) + s
+    return s or "A"
+
+
+def _cell_to_xy(cell: str, width: int, height: int, step: int = None):
+    """把 A1 这类格子编号转换成图像坐标中心点。"""
     m = re.fullmatch(r"([A-Za-z]+)(\d+)", str(cell or "").strip())
     if not m:
         return None
@@ -4190,8 +4642,9 @@ def _cell_to_xy(cell: str, width: int, height: int):
     col -= 1
     if col < 0:
         return None
-    x = col * GRID_SIZE + GRID_SIZE // 2
-    y = (row - 1) * GRID_SIZE + GRID_SIZE // 2
+    step = max(1, int(step or GRID_SIZE))
+    x = col * step + step // 2
+    y = (row - 1) * step + step // 2
     if width > 0:
         x = max(0, min(width - 1, x))
     if height > 0:
@@ -4199,47 +4652,44 @@ def _cell_to_xy(cell: str, width: int, height: int):
     return x, y
 
 
-def _draw_grid_overlay(path: str) -> str:
+def _draw_grid_overlay(path: str, grid_size: int = None) -> str:
     """在截图上叠加带编号的横竖辅助线，返回新文件路径。"""
     from PIL import Image, ImageDraw, ImageFont
+    step = max(1, int(grid_size or GRID_SIZE))
     img = Image.open(path).convert("RGB")
     width, height = img.size
     LAST_SCREENSHOT_SIZE["width"] = width
     LAST_SCREENSHOT_SIZE["height"] = height
-    LAST_SCREENSHOT_SIZE["path"] = path
+    LAST_SCREENSHOT_SIZE["grid_size"] = step
     draw = ImageDraw.Draw(img)
     try:
-        font = ImageFont.load_default(size=14)
+        font = ImageFont.load_default(size=10 if step <= 25 else 14)
     except Exception:
         font = ImageFont.load_default()
     # 竖线与列号
-    for i in range(0, width, GRID_SIZE):
+    for i in range(0, width, step):
         draw.line((i, 0, i, height), fill=(220, 40, 40), width=1)
-        label = ""
-        n = i // GRID_SIZE
-        if n < 26:
-            label = chr(ord("A") + n)
-        else:
-            label = f"C{n + 1}"
-        draw.text((i + 4, 4), label, fill=(220, 40, 40), font=font)
+        draw.text((i + 2, 2), _col_label(i // step), fill=(220, 40, 40), font=font)
     # 横线与行号
-    for j in range(0, height, GRID_SIZE):
+    for j in range(0, height, step):
         draw.line((0, j, width, j), fill=(220, 40, 40), width=1)
-        label = str(j // GRID_SIZE + 1)
-        draw.text((4, j + 4), label, fill=(220, 40, 40), font=font)
+        draw.text((2, j + 2), str(j // step + 1), fill=(220, 40, 40), font=font)
     grid_path = path.replace(".png", "_grid.png")
     img.save(grid_path)
     return grid_path
 
 
-def t_computer_screenshot(grid: bool = False, window: str = "",
-                          maximize: bool = False) -> str:
+def _take_screenshot_core(grid: bool = False, window: str = "",
+                          maximize: bool = False, activate: bool = True) -> str:
+    """截全屏；指定 window 时置前并裁剪到该窗口，返回窗口左上角坐标。"""
     if not CUA_STATE["connected"]:
         return "电脑操作已撤销，需要重新启用"
+    window = str(window or "").strip()
     if window and maximize:
         _maximize_window(window)
     os.makedirs(CUA_DIR, exist_ok=True)
-    path = os.path.join(CUA_DIR, f"screen_{int(time.time())}.png")
+    stamp = int(time.time() * 1000)
+    path = os.path.join(CUA_DIR, f"screen_{stamp}.png")
     if os.name == "nt":
         ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
               "$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;"
@@ -4279,43 +4729,236 @@ def t_computer_screenshot(grid: bool = False, window: str = "",
             return "截屏超时"
         if out.returncode != 0 or not os.path.isfile(path):
             return f"截屏失败：{(out.stderr or out.stdout or '')[-200:]}"
+    meta = {"origin_x": 0, "origin_y": 0, "window": "", "wid": ""}
+    note_lines = []
+    if window and os.name != "nt":
+        wid, actual = _find_window(window)
+        if not wid:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            wins = _linux_window_list()
+            names = "、".join(f"{w.get('title', '')}({w.get('width', 0)}x{w.get('height', 0)})"
+                             for w in wins[:8])
+            return f"没找到窗口：{window}。当前可见窗口：{names or '无'}"
+        if maximize:
+            _maximize_window(actual)
+        elif activate:
+            _activate_window(wid)
+            time.sleep(0.25)
+        geo = _window_geometry(wid)
+        if not geo:
+            return f"已保存全屏截图：{path}（读取窗口位置失败）"
+        gx, gy, gw, gh = geo
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                box = (max(0, gx), max(0, gy),
+                       min(im.width, gx + gw), min(im.height, gy + gh))
+                if box[2] <= box[0] or box[3] <= box[1]:
+                    return f"已保存全屏截图：{path}（窗口在屏幕外，无法裁剪）"
+                crop = im.crop(box)
+                crop_path = os.path.join(CUA_DIR, f"screen_{stamp}_win.png")
+                crop.save(crop_path)
+            path = crop_path
+            meta = {"origin_x": box[0], "origin_y": box[1],
+                    "window": actual, "wid": str(wid)}
+            note_lines.append(f"目标窗口：「{actual}」")
+            note_lines.append(
+                f"窗口左上角屏幕坐标：({box[0]}, {box[1]})，"
+                f"大小 {box[2] - box[0]}x{box[3] - box[1]}")
+        except Exception as exc:  # noqa: BLE001
+            return f"已保存全屏截图：{path}（裁剪窗口失败：{str(exc)[:80]}）"
+    # 窗口截图用 25px 细网格，细长控件也能点准；全屏保持 100px
+    grid_step = 25 if (window and os.name != "nt") else GRID_SIZE
     try:
         from PIL import Image
         with Image.open(path) as _im:
-            LAST_SCREENSHOT_SIZE["width"] = _im.width
-            LAST_SCREENSHOT_SIZE["height"] = _im.height
-            LAST_SCREENSHOT_SIZE["path"] = path
+            LAST_SCREENSHOT_SIZE.update({"width": _im.width, "height": _im.height,
+                                         "path": path, "raw_path": path,
+                                         "grid_size": grid_step, **meta})
     except Exception:
-        pass
+        LAST_SCREENSHOT_SIZE.update({"width": 0, "height": 0,
+                                     "path": path, "raw_path": path,
+                                     "grid_size": grid_step, **meta})
     if grid:
         try:
-            grid_path = _draw_grid_overlay(path)
+            grid_path = _draw_grid_overlay(path, grid_size=grid_step)
+            LAST_SCREENSHOT_SIZE["path"] = grid_path
             cua_activity("截屏", grid_path)
-            return f"带网格截图已保存：{grid_path}"
+            head = f"带网格截图已保存：{grid_path}"
         except Exception as exc:  # noqa: BLE001
-            return f"截图已保存：{path}（网格生成失败：{str(exc)[:80]}）"
-    cua_activity("截屏", path)
-    return f"截图已保存：{path}"
+            head = f"截图已保存：{path}（网格生成失败：{str(exc)[:80]}）"
+    else:
+        cua_activity("截屏", path)
+        head = f"截图已保存：{path}"
+    if note_lines:
+        note_lines.append("坐标说明：网格与像素坐标都相对于该窗口左上角；"
+                          "computer_click/computer_type 传同一个 window 和相对坐标，"
+                          "工具会自动换算成屏幕坐标。")
+        if grid:
+            note_lines.append(
+                f"网格每格 {grid_step} 像素，列用字母、行用数字，例如 C2；"
+                "点击时可直接传 cell，工具会自动吸附格内文字中心。")
+        return head + "\n" + "\n".join(note_lines)
+    return head
+
+
+def t_computer_screenshot(grid: bool = False, window: str = "",
+                          maximize: bool = False) -> str:
+    return _take_screenshot_core(grid=grid, window=window,
+                                 maximize=maximize, activate=True)
+
+
+def _post_action_snapshot(window: str = "") -> str:
+    """动作后等待界面稳定并截一张新图，失败时静默返回空串。"""
+    time.sleep(0.35)
+    try:
+        before = dict(LAST_SCREENSHOT_SIZE)
+        res = _take_screenshot_core(grid=False, window=window,
+                                    maximize=False, activate=False)
+        path = LAST_SCREENSHOT_SIZE.get("path") or ""
+        if (not res.startswith(("截图已保存", "带网格截图已保存"))
+                or not path or not os.path.isfile(path)):
+            LAST_SCREENSHOT_SIZE.clear()
+            LAST_SCREENSHOT_SIZE.update(before)
+            return ""
+        if window and LAST_SCREENSHOT_SIZE.get("window"):
+            return (f"\n操作后截图：{path}（窗口「{LAST_SCREENSHOT_SIZE.get('window')}」内坐标，"
+                    f"左上角屏幕({LAST_SCREENSHOT_SIZE.get('origin_x')},"
+                    f"{LAST_SCREENSHOT_SIZE.get('origin_y')})）")
+        return f"\n操作后截图：{path}（全屏坐标）"
+    except Exception:
+        return ""
+
+
+def _cell_rect(cell: str, step: int = None):
+    """返回格子编号对应的图像内区域 (x, y, w, h)。"""
+    m = re.fullmatch(r"([A-Za-z]+)(\d+)", str(cell or "").strip())
+    if not m:
+        return None
+    letters = m.group(1).upper()
+    row = int(m.group(2))
+    if row < 1:
+        return None
+    col = 0
+    for ch in letters:
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    col -= 1
+    if col < 0:
+        return None
+    step = max(1, int(step or GRID_SIZE))
+    return (col * step, (row - 1) * step, step, step)
+
+
+def _ocr_point_in_rect(image_path: str, x0: int, y0: int, w: int, h: int,
+                       timeout: int = 8):
+    """在截图的指定小区域里 OCR，返回最靠近区域中心的文字行中心（图像坐标）。"""
+    if not image_path or not os.path.isfile(image_path):
+        return None
+    tesseract = shutil.which("tesseract")
+    if not tesseract:
+        return None
+    try:
+        from PIL import Image
+        with Image.open(image_path) as im:
+            box = (max(0, x0), max(0, y0),
+                   min(im.width, x0 + w), min(im.height, y0 + h))
+            if box[2] <= box[0] or box[3] <= box[1]:
+                return None
+            crop = im.crop(box)
+            tmp = os.path.join(CUA_DIR, f"ocr_cell_{int(time.time() * 1000)}.png")
+            crop.save(tmp)
+    except Exception:
+        return None
+    tessdata = _tessdata_dir()
+    lang = "chi_sim+eng" if tessdata else "eng"
+    cmd = [tesseract, tmp, "stdout", "-l", lang, "--psm", "6"]
+    if tessdata:
+        cmd += ["--tessdata-dir", tessdata]
+    cmd.append("tsv")
+    env = os.environ.copy()
+    env["OMP_THREAD_LIMIT"] = "1"
+    try:
+        out = subprocess.run(cmd, env=env, capture_output=True, text=True,
+                             timeout=timeout)
+    except Exception:
+        return None
+    lines: dict = {}
+    for row in (out.stdout or "").splitlines():
+        cols = row.split("\t")
+        if len(cols) < 12:
+            continue
+        text = cols[11].strip()
+        if not text:
+            continue
+        try:
+            left = int(cols[6]); top = int(cols[7])
+            ww = int(cols[8]); hh = int(cols[9])
+        except Exception:
+            continue
+        if ww <= 0 or hh <= 0:
+            continue
+        key = (cols[2], cols[3], cols[4])
+        lines.setdefault(key, []).append((left, top, ww, hh, text))
+    if not lines:
+        return None
+    cx_rel = (box[2] - box[0]) / 2.0
+    cy_rel = (box[3] - box[1]) / 2.0
+    best = None
+    for words in lines.values():
+        left = min(wd[0] for wd in words)
+        top = min(wd[1] for wd in words)
+        right = max(wd[0] + wd[2] for wd in words)
+        bottom = max(wd[1] + wd[3] for wd in words)
+        if right - left < 4 or bottom - top < 4:
+            continue
+        cx = (left + right) / 2.0
+        cy = (top + bottom) / 2.0
+        dist = (cx - cx_rel) ** 2 + (cy - cy_rel) ** 2
+        if best is None or dist < best[0]:
+            best = (dist, box[0] + int(cx), box[1] + int(cy))
+    if best:
+        return best[1], best[2]
+    return None
 
 
 def prepare_cua_click(x: int = None, y: int = None, window: str = "",
                       element: str = "", cell: str = "",
-                      maximize: bool = False):
+                      maximize: bool = False, clicks: int = 1):
     element = str(element).strip() if element else ""
     window = str(window).strip() if window else ""
     cell = str(cell).strip() if cell else ""
-    if window and maximize:
-        _maximize_window(window)
-    if element and not window:
-        return "按控件名点击需要同时指定 window（窗口标题子串）。"
+    try:
+        clicks = max(1, min(int(clicks or 1), 3))
+    except (TypeError, ValueError):
+        clicks = 1
+    origin = (0, 0)
+    shot_window = ""
     if cell:
         if not LAST_SCREENSHOT_SIZE.get("width"):
-            t_computer_screenshot()
+            t_computer_screenshot(window=window, grid=True)
+        step = int(LAST_SCREENSHOT_SIZE.get("grid_size") or GRID_SIZE)
         xy = _cell_to_xy(cell, LAST_SCREENSHOT_SIZE.get("width", 0),
-                         LAST_SCREENSHOT_SIZE.get("height", 0))
+                         LAST_SCREENSHOT_SIZE.get("height", 0), step)
         if xy is None:
             return "无效的格子坐标，格式如 B3"
         x, y = xy
+        # 网格中心点对细长控件可能点偏：先在格子小图里 OCR，吸附到最近文字行中心
+        try:
+            rect = _cell_rect(cell, step)
+            if rect:
+                raw = (LAST_SCREENSHOT_SIZE.get("raw_path")
+                       or LAST_SCREENSHOT_SIZE.get("path") or "")
+                refined = _ocr_point_in_rect(raw, *rect)
+                if refined:
+                    x, y = refined
+        except Exception:
+            pass
+        origin = (int(LAST_SCREENSHOT_SIZE.get("origin_x", 0)),
+                  int(LAST_SCREENSHOT_SIZE.get("origin_y", 0)))
+        shot_window = str(LAST_SCREENSHOT_SIZE.get("window") or "")
     if not element and not cell:
         try:
             x = int(x)
@@ -4324,24 +4967,35 @@ def prepare_cua_click(x: int = None, y: int = None, window: str = "",
             return "需要 element（控件名）、格子编号（如 B3）或整数 x/y 坐标。"
     action_id = f"cua_{int(time.time() * 1000)}"
     draft = {"kind": "click", "window": window, "element": element,
-            "maximize": bool(maximize)}
+             "maximize": bool(maximize), "clicks": clicks}
     if element:
         lines = [f"操作：点击控件「{element}」"]
+        if clicks > 1:
+            lines[0] += f"（{clicks} 次）"
     else:
         draft["x"] = x
         draft["y"] = y
+        relative = bool(window or cell)
+        draft["relative"] = relative
         if cell:
             draft["cell"] = cell
-            lines = [f"操作：点击格子 {cell}（坐标 ({x}, {y})）"]
+            draft["origin_x"], draft["origin_y"] = origin
+            lines = [f"操作：点击格子 {cell}"]
+        elif window:
+            lines = [f"操作：点击窗口「{window}」内坐标 ({x}, {y})"]
         else:
             lines = [f"操作：点击屏幕坐标 ({x}, {y})"]
+        if clicks > 1:
+            lines[0] += f"（{clicks} 次）"
+        if cell and shot_window:
+            lines.append(f"（相对截图窗口：「{shot_window}」）")
     if CUA_AUTO["on"] or FULL_ACCESS["on"]:
         if not CUA_STATE.get("connected"):
             return "电脑操作已撤销"
         try:
             return execute_cua_draft(draft)
         except Exception as exc:  # noqa: BLE001
-            return f"电脑操作失败：{str(exc)[:120]}"
+            return f"电脑操作失败：{str(exc)[:160]}"
     PENDING_CUA[action_id] = draft
     if window:
         lines.append(f"目标窗口：{window}")
@@ -4364,14 +5018,10 @@ def prepare_cua_type(text, window="", element="", replace=False,
     text = str(text) if text else ""
     window = str(window).strip() if window else ""
     element = str(element).strip() if element else ""
-    if window and maximize:
-        _maximize_window(window)
     if len(text) > 2000:
         return "输入内容过长（上限 2000 字符）"
     if not text:
         return "输入内容为空"
-    if element and not window:
-        return "指定输入框时需要同时指定 window（窗口标题子串）。"
     action_id = f"cua_{int(time.time() * 1000)}"
     draft = {"kind": "type", "text": text, "window": window,
              "element": element, "replace": bool(replace),
@@ -4408,13 +5058,59 @@ def prepare_cua_type(text, window="", element="", replace=False,
 
 def t_computer_click(x: int = None, y: int = None, window: str = "",
                      element: str = "", cell: str = "",
-                     maximize: bool = False):
-    return prepare_cua_click(x, y, window, element, cell, maximize)
+                     maximize: bool = False, clicks: int = 1):
+    return prepare_cua_click(x, y, window, element, cell, maximize, clicks)
 
 
 def t_computer_type(text, window="", element="", replace=False,
                     maximize: bool = False):
     return prepare_cua_type(text, window, element, replace, maximize)
+
+
+def prepare_cua_key(key: str = "", window: str = "", repeat: int = 1,
+                    maximize: bool = False):
+    key = str(key or "").strip()
+    window = str(window).strip() if window else ""
+    if not key:
+        return "缺少按键名（如 Return、Escape、Tab、ctrl+a）"
+    if not re.fullmatch(r"[A-Za-z0-9_+\-]{1,40}", key):
+        return "按键格式不合法（如 Return、Escape、ctrl+l、alt+F4）"
+    try:
+        repeat = max(1, min(int(repeat or 1), 10))
+    except (TypeError, ValueError):
+        repeat = 1
+    action_id = f"cua_{int(time.time() * 1000)}"
+    draft = {"kind": "key", "key": key, "window": window,
+             "repeat": repeat, "maximize": bool(maximize)}
+    if CUA_AUTO["on"] or FULL_ACCESS["on"]:
+        if not CUA_STATE.get("connected"):
+            return "电脑操作已撤销"
+        try:
+            return execute_cua_draft(draft)
+        except Exception as exc:  # noqa: BLE001
+            return f"电脑操作失败：{str(exc)[:160]}"
+    PENDING_CUA[action_id] = draft
+    lines = [f"操作：按键 {key}"]
+    if repeat > 1:
+        lines[0] += f"（{repeat} 次）"
+    if window:
+        lines.append(f"目标窗口：{window}")
+    with BUS_LOCK:
+        BUS["pendingAction"] = {
+            "id": action_id,
+            "source": "cua",
+            "title": "在你的电脑上按这个键？",
+            "summaryLines": lines,
+            "stakes": "computer",
+            "options": [{"phrase": "Do it", "choice": "do"},
+                        {"phrase": "Cancel", "choice": "cancel"}],
+        }
+    return "已准备按键操作，等待用户确认。请让用户确认执行，不要说已经完成。"
+
+
+def t_computer_key(key: str = "", window: str = "", repeat: int = 1,
+                   maximize: bool = False):
+    return prepare_cua_key(key, window, repeat, maximize)
 
 
 def _tile_placements(n: int, screen_w: int, screen_h: int,
@@ -4513,56 +5209,168 @@ def t_arrange_windows(layout: str = "left-right",
     names = "、".join(n or wid for wid, n, *_ in placements)
     return f"已按 {layout} 排列 {len(placements)} 个窗口：{names}"
 
+def _xdotool_type_text(xdotool: str, text: str, env: dict) -> None:
+    """用 xdotool 输入文本；非 ASCII 逐字发送并自适应调整间隔。
+
+    0.3 秒在较慢的输入框（如 Electron 搜索框）仍可能丢字或错字，因此默认
+    0.5 秒，并按单字注入耗时动态放慢/回落，上限 2 秒。
+    """
+    def _type_stdin(chunk: str) -> None:
+        proc = subprocess.run([xdotool, "type", "--delay", "20", "--file", "-"],
+                              env=env, input=chunk.encode("utf-8"),
+                              capture_output=True, timeout=30)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or b"").decode("utf-8", "replace")[-120:])
+
+    if str(text).isascii():
+        _type_stdin(text)
+        return
+    base_delay = 0.5
+    delay = base_delay
+    max_delay = 2.0
+    buf = ""
+    for ch in text:
+        if ord(ch) < 128:
+            buf += ch
+            continue
+        if buf:
+            _type_stdin(buf)
+            buf = ""
+        started = time.monotonic()
+        proc = subprocess.run(
+            [xdotool, "type", "--clearmodifiers", "--delay", "20", "--", ch],
+            env=env, capture_output=True, timeout=10)
+        elapsed = time.monotonic() - started
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or b"").decode("utf-8", "replace")[-120:])
+        if elapsed > 0.2:
+            delay = min(max_delay, max(delay, elapsed * 2.0) * 1.25)
+        else:
+            delay = max(base_delay, delay * 0.9)
+        time.sleep(delay)
+    if buf:
+        _type_stdin(buf)
+
+
 def execute_cua_draft(draft: dict) -> str:
-    """执行已确认的本地电脑操作（点击/输入）。"""
+    """执行已确认的本地电脑操作（点击/输入/按键）。"""
     if not CUA_STATE.get("connected"):
         raise RuntimeError("电脑操作已撤销")
-    kind = str((draft or {}).get("kind") or "").strip()
-    window = str((draft or {}).get("window") or "").strip()
-    maximize = bool((draft or {}).get("maximize"))
-    if window and maximize:
-        _maximize_window(window)
+    d = draft or {}
+    kind = str(d.get("kind") or "").strip()
+    window = str(d.get("window") or "").strip()
+    maximize = bool(d.get("maximize"))
     xdotool = shutil.which("xdotool")
     if not xdotool:
         raise RuntimeError("未找到 xdotool")
     env = _gui_env()
+    wid, actual = ("", "")
+    if window:
+        wid, actual = _find_window(window)
+        # AT-SPI 窗口名与 X11 标题可能不同：找不到 X 窗口时仍尝试原生控件操作，
+        # 只有需要几何坐标时才报错。
+        if wid:
+            if maximize:
+                _maximize_window(actual)
+            _activate_window(wid)
+            time.sleep(0.12)
     if kind == "click":
-        element = str((draft or {}).get("element") or "").strip()
-        x = (draft or {}).get("x")
-        y = (draft or {}).get("y")
+        element = str(d.get("element") or "").strip()
+        try:
+            clicks = max(1, min(int(d.get("clicks") or 1), 3))
+        except (TypeError, ValueError):
+            clicks = 1
+        if element:
+            try:
+                if _atspi_click_native(window, element):
+                    cua_activity("点击", element)
+                    return f"已点击控件「{element}」" + _post_action_snapshot(window)
+            except Exception:
+                pass
+        x = d.get("x")
+        y = d.get("y")
+        relative = bool(d.get("relative"))
         if element and (x is None or y is None):
             center = _find_element_center(window, element)
-            if center:
-                x, y = center
+            if not center:
+                wins = _linux_window_list() if os.name != "nt" else []
+                names = "、".join(w.get("title", "") for w in wins[:6])
+                raise ValueError(
+                    f"没找到控件「{element}」。请先 computer_screenshot(window=..., grid=true) "
+                    "再用 cell（如 B3）点击，或用 computer_key 按键；"
+                    f"当前可见窗口：{names or '无'}")
+            x, y = center
+            relative = False
         if x is None or y is None:
             raise ValueError("缺少点击坐标")
         xi, yi = int(x), int(y)
-        if window:
-            try:
-                subprocess.run([xdotool, "search", "--name", window,
-                                "windowactivate", "--sync"],
-                               env=env, capture_output=True, timeout=10)
-            except Exception:
-                pass
-        subprocess.run([xdotool, "mousemove", "--sync", str(xi), str(yi)],
+        if relative:
+            if d.get("cell") and ("origin_x" in d or "origin_y" in d):
+                sx = xi + int(d.get("origin_x") or 0)
+                sy = yi + int(d.get("origin_y") or 0)
+            elif window:
+                geo = _window_geometry(wid) if wid else None
+                if not geo:
+                    wins = _linux_window_list() if os.name != "nt" else []
+                    names = "、".join(w.get("title", "") for w in wins[:8])
+                    raise RuntimeError(
+                        f"没找到窗口：{window}。当前可见窗口：{names or '无'}")
+                sx, sy = xi + geo[0], yi + geo[1]
+            else:
+                sx, sy = xi, yi
+        else:
+            sx, sy = xi, yi
+        subprocess.run([xdotool, "mousemove", str(sx), str(sy)],
                        env=env, check=True, timeout=10)
-        subprocess.run([xdotool, "click", "1"], env=env, check=True, timeout=10)
-        cua_activity("点击", f"({xi}, {yi})")
-        return f"已点击 ({xi}, {yi})"
+        time.sleep(0.05)
+        if clicks > 1:
+            subprocess.run([xdotool, "click", "--repeat", str(clicks),
+                            "--delay", "80", "1"],
+                           env=env, check=True, timeout=10)
+        else:
+            subprocess.run([xdotool, "click", "1"], env=env, check=True, timeout=10)
+        cua_activity("点击", f"({sx}, {sy}) x{clicks}")
+        if relative and window:
+            msg = (f"已点击窗口「{actual or window}」内坐标 ({xi}, {yi})，"
+                   f"实际屏幕坐标 ({sx}, {sy})")
+        elif d.get("cell"):
+            msg = f"已点击格子 {d.get('cell')}，实际屏幕坐标 ({sx}, {sy})"
+        else:
+            msg = f"已点击 ({sx}, {sy})"
+        if clicks > 1:
+            msg += f" x{clicks}"
+        return msg + _post_action_snapshot(window)
     if kind == "type":
-        text = str((draft or {}).get("text") or "")
+        text = str(d.get("text") or "")
         if not text:
             raise ValueError("输入内容为空")
         if len(text) > 2000:
             raise ValueError("输入内容过长")
-        if window:
+        element = str(d.get("element") or "").strip()
+        native_done = False
+        if element:
             try:
-                subprocess.run([xdotool, "search", "--name", window,
-                                "windowactivate", "--sync"],
+                native_done = _atspi_type_native(window, element, text,
+                                                bool(d.get("replace")))
+            except Exception:
+                native_done = False
+        if not native_done and element:
+            center = _find_element_center(window, element)
+            if not center:
+                raise ValueError(
+                    f"没找到输入框「{element}」。请先 computer_screenshot(window=..., grid=true)，"
+                    "再用 computer_click(window=..., cell=...) 聚焦输入框，然后 "
+                    "computer_type(text=...)；或直接点击输入框后再输入。")
+            try:
+                fx, fy = int(center[0]), int(center[1])
+                subprocess.run([xdotool, "mousemove", str(fx), str(fy)],
                                env=env, capture_output=True, timeout=10)
+                subprocess.run([xdotool, "click", "1"],
+                               env=env, capture_output=True, timeout=10)
+                time.sleep(0.1)
             except Exception:
                 pass
-        if (draft or {}).get("replace"):
+        if (not native_done) and d.get("replace"):
             try:
                 subprocess.run([xdotool, "key", "--clearmodifiers", "ctrl+a"],
                                env=env, capture_output=True, timeout=10)
@@ -4570,19 +5378,33 @@ def execute_cua_draft(draft: dict) -> str:
                                env=env, capture_output=True, timeout=10)
             except Exception:
                 pass
-        proc = subprocess.run([xdotool, "type", "--delay", "20", "--file", "-"],
-                              env=env, input=text.encode("utf-8"),
-                              capture_output=True, timeout=30)
+        if not native_done:
+            _xdotool_type_text(xdotool, text, env)
+        cua_activity("输入", f"{len(text)} 个字符")
+        return f"已输入 {len(text)} 个字符" + _post_action_snapshot(window)
+    if kind == "key":
+        key = str(d.get("key") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_+\-]{1,40}", key):
+            raise ValueError("按键格式不合法（如 Return、Escape、ctrl+a、Tab）")
+        try:
+            repeat = max(1, min(int(d.get("repeat") or 1), 10))
+        except (TypeError, ValueError):
+            repeat = 1
+        cmd = [xdotool, "key", "--clearmodifiers", "--delay", "50"]
+        if repeat > 1:
+            cmd += ["--repeat", str(repeat)]
+        cmd += ["--", key]
+        proc = subprocess.run(cmd, env=env, capture_output=True, timeout=15)
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or b"").decode("utf-8", "replace")[-120:])
-        cua_activity("输入", f"{len(text)} 个字符")
-        return f"已输入 {len(text)} 个字符"
+        cua_activity("按键", key)
+        return f"已按键 {key}" + _post_action_snapshot(window)
     raise ValueError(f"未知操作类型：{kind}")
 
 
 
 def _find_window(title: str):
-    """按标题子串查找本地窗口，返回 (窗口id, 标题)。"""
+    """按标题子串查找本地窗口，优先可见、标题精确、面积最大的窗口。"""
     xdotool = shutil.which("xdotool")
     if not xdotool:
         return None, ""
@@ -4597,16 +5419,46 @@ def _find_window(title: str):
                                  env=_gui_env(), capture_output=True, text=True,
                                  timeout=10)
         ids = [i for i in (out.stdout or "").split() if i.strip()]
-        if not ids:
-            return None, ""
-        wid = ids[0].strip()
-        name_out = subprocess.run([xdotool, "getwindowname", wid],
-                                  env=_gui_env(), capture_output=True, text=True,
-                                  timeout=10)
-        name = (name_out.stdout or "").strip()
-        return wid, (name or query)
     except Exception:
         return None, ""
+    if query:
+        # 标题可能是动态的（如 LX Music 用当前歌曲名做标题），也按 WM_CLASS 找可见窗口
+        q_l0 = query.lower()
+        try:
+            extra = [it["id"] for it in _linux_window_list(only_visible=True)
+                     if q_l0 in (str(it.get("title") or "") + " "
+                                 + str(it.get("wm_class") or "")).lower()]
+        except Exception:
+            extra = []
+        for e in extra:
+            if e not in ids:
+                ids.append(e)
+    if not ids:
+        return None, ""
+    if not query:
+        wid = ids[0].strip()
+        info = _window_info(wid)
+        return wid, (info.get("title") or "")
+    q_l = query.lower()
+    candidates = []
+    for wid in ids[:30]:
+        info = _window_info(wid)
+        name = info.get("title") or ""
+        name_l = name.lower()
+        area = int(info.get("area", 0) or 0)
+        visible = 1 if info.get("visible", True) else 0
+        exact = 1 if name_l == q_l else 0
+        covered = 1 if name_l and q_l in name_l else 0
+        tiny = 1 if area < 100000 else 0
+        score = (visible * 10_000_000 + exact * 1_000_000
+                 + covered * 100_000 + min(area, 9_000_000)
+                 - tiny * 100_000_000)
+        candidates.append((score, wid, name or query))
+    candidates.sort(key=lambda it: it[0], reverse=True)
+    if not candidates:
+        return None, ""
+    _, wid, name = candidates[0]
+    return wid, name
 
 
 def _window_child_ids(wid: str) -> list[str]:
@@ -4667,6 +5519,15 @@ def _elements(window: str, query: str = "", limit: int = 80) -> list:
 
 
 def _atspi_module():
+    try:
+        import pyatspi  # type: ignore
+        return pyatspi
+    except Exception:
+        pass
+    # venv may not contain python3-pyatspi/gi; fall back to system dist-packages
+    for p in ("/usr/lib/python3/dist-packages",):
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
     try:
         import pyatspi  # type: ignore
         return pyatspi
@@ -4803,11 +5664,270 @@ def _accessibility_status() -> str:
             f"环境变量={env_txt}")
 
 
-def _find_element_center(window: str, element: str):
-    """按元素名查找可点击中心坐标。"""
+def _atspi_find_accessible(window: str, element: str):
+    """按元素名查找 AT-SPI 原生 accessible 对象；失败返回 None。"""
     q = str(element or "").strip().lower()
     if not q:
         return None
+    pyatspi = _atspi_module()
+    if pyatspi is None:
+        return None
+    try:
+        app, win = _atspi_find_window(window)
+    except Exception:
+        app, win = None, None
+    if win is None:
+        return None
+    candidates = []
+
+    def child_at(o, i):
+        for meth in ("getChildAtIndex", "get_child_at_index"):
+            if hasattr(o, meth):
+                try:
+                    return getattr(o, meth)(i)
+                except Exception:
+                    return None
+        return None
+
+    def score_candidate(o, name):
+        score = 0
+        if name.lower() == q:
+            score += 100
+        elif name.lower().startswith(q):
+            score += 20
+        try:
+            if (hasattr(o, "is_action") and o.is_action()) \
+                    or (hasattr(o, "is_editable_text") and o.is_editable_text()) \
+                    or (hasattr(o, "is_value") and o.is_value()):
+                score += 60
+        except Exception:
+            pass
+        try:
+            role = str(o.get_role_name() or "").strip().lower()
+        except Exception:
+            role = ""
+        if role in _ATSPI_INTERESTING_ROLES:
+            score += 20
+        try:
+            ss = o.get_state_set()
+            if ss.contains(pyatspi.STATE_ENABLED):
+                score += 10
+            if ss.contains(pyatspi.STATE_VISIBLE):
+                score += 10
+            if ss.contains(pyatspi.STATE_SHOWING):
+                score += 5
+        except Exception:
+            pass
+        # Prefer leaf/actionable controls over large containers.
+        try:
+            if int(getattr(o, "child_count", getattr(o, "childCount", 0)) or 0) == 0:
+                score += 5
+        except Exception:
+            pass
+        return score
+
+    def walk(o, depth=0):
+        if o is None or depth > 14:
+            return
+        try:
+            name = str(getattr(o, "name", "") or "").strip()
+        except Exception:
+            name = ""
+        if name and q in name.lower():
+            candidates.append((score_candidate(o, name), o, name))
+        try:
+            n = getattr(o, "child_count", None)
+            if n is None:
+                n = getattr(o, "childCount", 0)
+            n = int(n or 0)
+        except Exception:
+            n = 0
+        for i in range(max(0, n)):
+            walk(child_at(o, i), depth + 1)
+
+    pyatspi = _atspi_module()
+    if pyatspi is None:
+        return None
+    try:
+        walk(win)
+    except Exception:
+        pass
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _atspi_invoke(obj, method_names):
+    """兼容 snake/camel 命名调用。"""
+    for name in method_names:
+        if hasattr(obj, name):
+            try:
+                return getattr(obj, name)()
+            except Exception:
+                continue
+    return None
+
+
+def _atspi_click_native(window: str, element: str) -> bool:
+    """优先用 AT-SPI 原生动作点击；成功返回 True。"""
+    obj = _atspi_find_accessible(window, element)
+    if obj is None:
+        return False
+    try:
+        if bool(_atspi_invoke(obj, ["is_action", "isAction"])):
+            n = 0
+            try:
+                n = int(obj.get_n_actions())
+            except Exception:
+                try:
+                    n = int(obj.getNActions())
+                except Exception:
+                    n = 0
+            preferred = {"click", "press", "activate", "default", "do default"}
+            for i in range(max(0, n)):
+                name = ""
+                try:
+                    name = str(obj.get_action_name(i) or "").strip().lower()
+                except Exception:
+                    try:
+                        name = str(obj.getActionName(i) or "").strip().lower()
+                    except Exception:
+                        name = ""
+                if name in preferred:
+                    try:
+                        if obj.do_action(i):
+                            return True
+                    except Exception:
+                        try:
+                            if obj.doAction(i):
+                                return True
+                        except Exception:
+                            pass
+            if n > 0:
+                try:
+                    if obj.do_action(0):
+                        return True
+                except Exception:
+                    try:
+                        if obj.doAction(0):
+                            return True
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return False
+
+
+def _atspi_type_native(window: str, element: str, text: str,
+                      replace: bool = False) -> bool:
+    """优先用 AT-SPI 原生文本接口输入；成功返回 True。"""
+    obj = _atspi_find_accessible(window, element)
+    if obj is None:
+        return False
+    try:
+        editable = None
+        if bool(_atspi_invoke(obj, ["is_editable_text", "isEditableText"])):
+            try:
+                editable = obj.queryEditableText()
+            except Exception:
+                try:
+                    editable = obj.query_editable_text()
+                except Exception:
+                    editable = None
+        if editable is not None:
+            setter = None
+            for name in ("setTextContents", "set_text_contents", "setTextContents"):
+                if hasattr(editable, name):
+                    setter = getattr(editable, name)
+                    break
+            if setter is not None:
+                value = text
+                if not replace:
+                    text_iface = None
+                    try:
+                        text_iface = obj.queryText()
+                    except Exception:
+                        try:
+                            text_iface = obj.query_text()
+                        except Exception:
+                            text_iface = None
+                    if text_iface is not None:
+                        try:
+                            count = getattr(text_iface, "characterCount", 0)
+                            current = text_iface.getText(0, count)
+                            value = str(current or "") + text
+                        except Exception:
+                            try:
+                                count = text_iface.get_character_count()
+                                current = text_iface.get_text(0, count)
+                                value = str(current or "") + text
+                            except Exception:
+                                value = text
+                try:
+                    if setter(value):
+                        _atspi_invoke(obj, ["grabFocus", "grab_focus"])
+                        return True
+                except Exception:
+                    pass
+        # Value interface for numeric controls
+        if bool(_atspi_invoke(obj, ["is_value", "isValue"])):
+            try:
+                value = float(text)
+            except (TypeError, ValueError):
+                value = None
+            if value is not None:
+                try:
+                    if obj.set_current_value(value):
+                        _atspi_invoke(obj, ["grabFocus", "grab_focus"])
+                        return True
+                except Exception:
+                    try:
+                        if obj.setCurrentValue(value):
+                            _atspi_invoke(obj, ["grabFocus", "grab_focus"])
+                            return True
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return False
+
+
+def _atspi_element_center(window: str, element: str):
+    """从 AT-SPI 无障碍控件树读取元素中心坐标；失败返回 None。"""
+    q = str(element or "").strip()
+    if not q:
+        return None
+    try:
+        items = _atspi_controls(window, q, 80)
+    except Exception:
+        items = []
+    if not items:
+        return None
+    ql = q.lower()
+    exact = [it for it in items
+             if str(it.get("name", "")).strip().lower() == ql]
+    for it in (exact or items):
+        try:
+            if "x" in it and "y" in it:
+                return int(it["x"]), int(it["y"])
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _find_element_center(window: str, element: str):
+    """按元素名查找可点击中心坐标（AT-SPI 优先，失败回退 xdotool/OCR）。"""
+    q = str(element or "").strip().lower()
+    if not q:
+        return None
+    # AT-SPI 无障碍坐标优先
+    try:
+        center = _atspi_element_center(window, element)
+        if center:
+            return center
+    except Exception:
+        pass
     wid, _ = _find_window(element)
     if wid:
         center = _window_center(wid)
@@ -4857,11 +5977,26 @@ def _window_center(wid: str):
     return None
 
 
+def _tessdata_dir() -> str:
+    """返回装有 chi_sim 的 tessdata 目录；没有则返回空串。"""
+    candidates = [os.path.join(RUN_DIR, "tessdata"),
+                  os.path.join(RUN_DIR, "ui", "tessdata"),
+                  "/usr/share/tesseract-ocr/5/tessdata"]
+    for d in candidates:
+        if os.path.isfile(os.path.join(d, "chi_sim.traineddata")):
+            return d
+    return ""
+
+
 def _ocr_find_element_center(window: str, element: str):
     q = str(element or "").strip().lower()
     if not q:
         return None
-    wid, _ = _find_window(window or element)
+    wid, _ = _find_window(window) if window else (None, "")
+    if not wid:
+        wid, _ = _find_window("")
+    if not wid:
+        wid, _ = _find_window(element)
     if not wid:
         return None
     xdotool = shutil.which("xdotool")
@@ -4893,6 +6028,7 @@ def _ocr_find_element_center(window: str, element: str):
         with Image.open(path) as im:
             crop = im.crop((max(0, x0), max(0, y0),
                             min(im.width, x0 + w), min(im.height, y0 + h)))
+            scale = 1
             tmp = os.path.join(CUA_DIR, f"ocr_crop_{int(time.time())}.png")
             crop.save(tmp)
     except Exception:
@@ -4900,25 +6036,66 @@ def _ocr_find_element_center(window: str, element: str):
     tesseract = shutil.which("tesseract")
     if not tesseract:
         return None
+    tessdata = _tessdata_dir()
+    lang = "chi_sim+eng" if tessdata else "eng"
+    cmd = [tesseract, tmp, "stdout", "-l", lang, "--psm", "6"]
+    if tessdata:
+        cmd += ["--tessdata-dir", tessdata]
+    cmd.append("tsv")
+    ocr_env = os.environ.copy()
+    # 多线程 tesseract 在本机会卡住，限制为单线程
+    ocr_env["OMP_THREAD_LIMIT"] = "1"
     try:
-        out = subprocess.run([tesseract, tmp, "stdout", "--psm", "6", "tsv"],
-                             capture_output=True, text=True, timeout=30)
+        out = subprocess.run(cmd, env=ocr_env, capture_output=True, text=True,
+                             timeout=30)
     except Exception:
         return None
-    best = None
-    for line in (out.stdout or "").splitlines():
-        cols = line.split("\t")
+    q_compact = q.replace(" ", "")
+    # 按文本行合并单词：中文常被 tesseract 拆成多个词（如“基本”+“设置”）
+    lines: dict = {}
+    for row in (out.stdout or "").splitlines():
+        cols = row.split("\t")
         if len(cols) < 12:
             continue
-        text = cols[11].strip().lower()
-        if not text or q not in text:
+        text = cols[11].strip()
+        if not text:
             continue
         try:
             left = int(cols[6]); top = int(cols[7])
             width = int(cols[8]); height = int(cols[9])
         except Exception:
             continue
-        center = (x0 + left + width // 2, y0 + top + height // 2)
+        key = (cols[2], cols[3], cols[4])
+        lines.setdefault(key, []).append((left, top, width, height, text))
+    best = None
+    for words in lines.values():
+        words.sort(key=lambda w: w[0])
+        joined = "".join(w[4] for w in words).lower().replace(" ", "")
+        if not q_compact:
+            continue
+        idx = joined.find(q_compact)
+        if idx >= 0:
+            start, end = idx, idx + len(q_compact)
+        elif q in joined:
+            start, end = 0, len(joined)
+        else:
+            continue
+        pos = 0
+        boxes = []
+        for wl, wt, ww, wh, wtext in words:
+            seg = wtext.lower().replace(" ", "")
+            if pos + len(seg) > start and pos < end:
+                boxes.append((wl, wt, ww, wh))
+            pos += len(seg)
+        if not boxes:
+            continue
+        left = min(b[0] for b in boxes)
+        top = min(b[1] for b in boxes)
+        right = max(b[0] + b[2] for b in boxes)
+        bottom = max(b[1] + b[3] for b in boxes)
+        width, height = right - left, bottom - top
+        center = (x0 + (left + width // 2) // scale,
+                  y0 + (top + height // 2) // scale)
         if best is None or width * height > best[2] * best[3]:
             best = (center[0], center[1], width, height)
     if best:
@@ -4927,30 +6104,53 @@ def _ocr_find_element_center(window: str, element: str):
 
 
 def t_blackboard(text: str = "", shapes: any = None,
-                duration: int = 8, background: str = "black") -> str:
-    """在屏幕上打开一个全屏黑板/白板覆盖层，显示文字与简单图形，用于教学辅助。"""
+                duration: int = 30, background: str = "screen") -> str:
+    """全屏显示文字与简单图形：background=screen 时以当前屏幕截图为背景直接叠加标注。"""
     if not shutil.which("python3"):
         return "FAIL 未找到 python3"
     try:
-        dur = max(1, int(duration or 8))
+        dur = max(1, int(duration or 30))
     except Exception:
-        dur = 8
-    bg = str(background or "black").strip().lower()
-    if bg not in ("black", "white"):
-        bg = "black"
-    fg = "white" if bg == "black" else "black"
+        dur = 30
+    raw_bg = str(background or "screen").strip().lower()
+    if raw_bg in ("screen", "screenshot", "overlay", "transparent", "current", "desktop", "截屏"):
+        bg = "screen"
+    elif raw_bg in ("black", "white"):
+        bg = raw_bg
+    else:
+        bg = "screen"
+    fg = "white" if bg == "black" else ("black" if bg == "white" else "#ff3b30")
     payload = {"text": str(text or ""), "shapes": shapes or [],
                "duration": dur, "bg": bg, "fg": fg}
     os.makedirs(CUA_DIR, exist_ok=True)
     script_path = os.path.join(CUA_DIR, f"blackboard_{int(time.time())}.py")
     data_json = json.dumps(payload, ensure_ascii=False)
-    code = f'''import json, sys
+    code = f'''import json, math, sys
 from PyQt6.QtWidgets import QApplication, QWidget
-from PyQt6.QtCore import Qt, QTimer, QRect
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont
 
 data = json.loads({data_json!r})
 app = QApplication(sys.argv)
+screen = app.primaryScreen()
+backdrop = None
+if data.get("bg") == "screen" and screen is not None:
+    backdrop = screen.grabWindow(0)
+
+def parse_color(value, default=None):
+    v = str(value or "").strip()
+    named = {{"red": "#ff3b30", "green": "#34c759", "blue": "#0a84ff",
+            "yellow": "#ffd60a", "white": "#ffffff", "black": "#000000",
+            "orange": "#ff9500", "cyan": "#32ade6", "purple": "#af52de",
+            "magenta": "#ff2d55"}}
+    if v.lower() in named:
+        v = named[v.lower()]
+    if len(v) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in v):
+        v = "#" + v
+    c = QColor(v) if v else QColor()
+    if c.isValid():
+        return c
+    return QColor(default) if default else None
 
 class Board(QWidget):
     def __init__(self):
@@ -4959,11 +6159,23 @@ class Board(QWidget):
                             Qt.WindowType.WindowStaysOnTopHint |
                             Qt.WindowType.Tool)
         self.showFullScreen()
-        self.setStyleSheet("background-color: {{}};".format(data["bg"]))
+        if data.get("bg") in ("black", "white"):
+            self.setStyleSheet("background-color: {{}};".format(data["bg"]))
+    def finish(self):
+        self.close()
+        app.quit()
+    def mousePressEvent(self, event):
+        self.finish()
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return,
+                           Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.finish()
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor(data["fg"]), 3))
+        if backdrop is not None and not backdrop.isNull():
+            p.drawPixmap(self.rect(), backdrop)
+        p.setPen(QPen(parse_color(data.get("fg"), "#ffffff"), 3))
         p.setFont(QFont("Sans", 24))
         y = 60
         for line in str(data.get("text") or "").splitlines():
@@ -4973,20 +6185,39 @@ class Board(QWidget):
             try:
                 if not isinstance(shape, str):
                     continue
-                parts = shape.split(":")
+                parts = shape.split(":", 1)
                 kind = parts[0].strip().lower()
-                nums = [int(v) for v in parts[1].split(",")] if len(parts) > 1 else []
+                tokens = [t.strip() for t in parts[1].split(",")] if len(parts) > 1 else []
+                color = parse_color(data.get("fg"), "#ffffff")
+                nums = []
+                for tok in tokens:
+                    if not tok:
+                        continue
+                    try:
+                        nums.append(int(float(tok)))
+                    except Exception:
+                        c = parse_color(tok)
+                        if c is not None:
+                            color = c
+                p.setPen(QPen(color, 3))
                 if kind == "rect" and len(nums) >= 4:
                     p.drawRect(nums[0], nums[1], nums[2], nums[3])
                 elif kind == "circle" and len(nums) >= 3:
                     p.drawEllipse(nums[0]-nums[2], nums[1]-nums[2], nums[2]*2, nums[2]*2)
                 elif kind == "line" and len(nums) >= 4:
                     p.drawLine(nums[0], nums[1], nums[2], nums[3])
+                elif kind == "arrow" and len(nums) >= 4:
+                    p.drawLine(nums[0], nums[1], nums[2], nums[3])
+                    ang = math.atan2(nums[3]-nums[1], nums[2]-nums[0])
+                    for da in (2.6, -2.6):
+                        p.drawLine(nums[2], nums[3],
+                                   int(nums[2] + 18*math.cos(ang+da)),
+                                   int(nums[3] + 18*math.sin(ang+da)))
             except Exception:
                 pass
 
 board = Board()
-QTimer.singleShot(int(data.get("duration", 8)) * 1000, app.quit)
+QTimer.singleShot(int(data.get("duration", 30)) * 1000, app.quit)
 sys.exit(app.exec())
 '''
     try:
@@ -4999,6 +6230,8 @@ sys.exit(app.exec())
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as exc:
         return f"FAIL 无法启动黑板：{str(exc)[:80]}"
+    if bg == "screen":
+        return f"已在当前屏幕背景上叠加标注 {dur} 秒（背景 screen，点击或按 Esc 提前关闭）"
     return f"已打开黑板 {dur} 秒，背景 {bg}"
 
 
@@ -5049,15 +6282,26 @@ def t_computer_control(action: str) -> str:
         cua_activity("恢复电脑操作", "有界模式已启用")
         return "电脑操作已重新启用（有界模式）"
     if act in ("auto", "auto_on", "automatic", "full_auto", "auto_enable"):
-        CUA_AUTO["on"] = True
-        CUA_STATE["auto"] = True
+        reply = set_auto_mode(True)
         cua_activity("开启全自动", "GUI 操作不再弹确认")
-        return "已开启 GUI 全自动模式：点击/输入直接执行，不再弹确认。"
+        # 开启全自动时，如果有刚生成的待确认 GUI 动作，直接执行它
+        draft = None
+        with BUS_LOCK:
+            pending = BUS.get("pendingAction")
+            if pending and pending.get("source") == "cua":
+                draft = PENDING_CUA.pop(str(pending.get("id")), None)
+                BUS["pendingAction"] = None
+        if draft:
+            try:
+                res = execute_cua_draft(draft)
+                reply = f"{reply} 已自动执行刚才待确认的操作：{res}"
+            except Exception as exc:  # noqa: BLE001
+                reply = f"{reply} 刚才待确认的操作执行失败：{str(exc)[:120]}"
+        return reply
     if act in ("auto_off", "auto_disable", "manual"):
-        CUA_AUTO["on"] = False
-        CUA_STATE["auto"] = False
+        reply = set_auto_mode(False)
         cua_activity("关闭全自动", "GUI 操作恢复确认")
-        return "已关闭 GUI 全自动模式：点击/输入恢复弹确认。"
+        return reply
     return "action 只能是 enable / disable / auto_on / auto_off"
 
 
@@ -5070,6 +6314,8 @@ def _her_desktop_ssh(script: str, timeout: int = 30,
            "-o", "StrictHostKeyChecking=accept-new",
            "-p", str(HER_VNC_SSH_PORT), f"root@{HER_VNC_HOST}",
            "DISPLAY=:99 bash -s"]
+    if not HER_VNC_HOST:
+        return subprocess.CompletedProcess(cmd, 1, b"", b"VPS not configured")
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE)
@@ -5960,6 +7206,16 @@ def _her_task_command_risk(command: str, exists=None) -> str:
     return ""
 
 
+def _her_task_hard_blocked(command: str) -> str:
+    """返回破坏性操作拦截原因；空串表示未拦截。始终生效，不受自动模式影响。"""
+    low = " ".join(str(command or "").strip().lower().split())
+    banned = ("rm -rf", "rm -fr", "mkfs", "dd if=", "shutdown", "reboot",
+              "halt", "poweroff", ":(){")
+    if any(b in low for b in banned):
+        return "破坏性命令已拦截"
+    return ""
+
+
 _HER_TASK_PLAN_CACHE_LIMIT = 50
 _HER_TASK_COMPARE_OPS = {"=", "==", "!=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
 _HER_TASK_LITERAL_RE = re.compile(r"[A-Za-z0-9_.-]+")
@@ -6193,6 +7449,8 @@ def _her_task_run_checks(checks, timing=None, step: int = 0) -> tuple[bool, list
             if timing:
                 timing.log("check", started, step=step, action=action,
                            outcome="timeout")
+            if _her_accept_rate_enabled():
+                _HER_ACCEPT_RATE["pending"] = 0
             return False, lines
         except Exception as exc:  # noqa: BLE001
             lines.append(
@@ -6202,6 +7460,8 @@ def _her_task_run_checks(checks, timing=None, step: int = 0) -> tuple[bool, list
                 timing.log("check", started, step=step, action=action,
                            outcome="error",
                            error=f"{type(exc).__name__}: {str(exc)[:120]}")
+            if _her_accept_rate_enabled():
+                _HER_ACCEPT_RATE["pending"] = 0
             return False, lines
         text_out = ((out.stdout or b"") + (out.stderr or b""))
         text_out = text_out.decode("utf-8", "replace").strip()
@@ -6211,7 +7471,11 @@ def _her_task_run_checks(checks, timing=None, step: int = 0) -> tuple[bool, list
             timing.log("check", started, step=step, action=action,
                        outcome=f"rc={out.returncode}")
         if out.returncode != 0:
+            if _her_accept_rate_enabled():
+                _HER_ACCEPT_RATE["pending"] = 0
             return False, lines
+    if _her_accept_rate_enabled():
+        _her_accept_rate_record(passed=True)
     return True, lines
 
 
@@ -6753,8 +8017,12 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
         else:
             timing.log("normalize", t_norm, outcome="ok")
             t_confirm = _her_task_clock()
+            hard_risks = []
             risks = []
             for cmd in plan_norm["commands"] + plan_norm["checks"]:
+                hr = _her_task_hard_blocked(cmd)
+                if hr and hr not in hard_risks:
+                    hard_risks.append(hr)
                 risk = _her_task_command_risk(
                     cmd, exists=_her_task_path_exists)
                 if risk and risk not in risks:
@@ -6763,7 +8031,14 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
                 timing.log("confirm", t_confirm, outcome="preview")
                 timing.log("preview", _her_task_clock(), outcome=preview)
                 return _her_task_preview_plan(plan_norm, risks, preview)
-            if risks:
+            if hard_risks:
+                reason = "；".join(hard_risks)
+                timing.log("confirm", t_confirm, outcome="blocked")
+                _progress("破坏性操作已拦截")
+                return (f"任务已拦截（破坏性操作）：{reason}\n"
+                        "未执行任何命令。")
+            _auto = (CUA_AUTO.get("on") or FULL_ACCESS.get("on"))
+            if risks and not _auto:
                 reason = "；".join(risks)
                 _her_save_pending_confirm(goal, plan_norm, reason,
                                           remaining=max(1, max_steps))
@@ -7095,6 +8370,18 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
         else:
             consecutive_failures = 0
         if consecutive_failures >= 3:
+            if _her_failure_escalation_enabled():
+                _cleanup(view_path, frame_path)
+                _her_save_handoff(
+                    goal, history,
+                    f"连续 {consecutive_failures} 步失败，升级为用户确认",
+                    remaining=max(1, max_steps - step))
+                _her_memory_record_task(
+                    goal, "escalated", step,
+                    f"连续 {consecutive_failures} 步失败，已升级交接", history)
+                return (f"任务暂停（失败升级）：连续 {consecutive_failures} 步失败，"
+                        "已交接给用户确认。\n"
+                        + "\n".join(history[-8:]))
             _cleanup(view_path, frame_path)
             _her_memory_record_task(goal, "failed", step,
                                     f"连续 {consecutive_failures} 步失败", history)
@@ -7212,10 +8499,10 @@ def t_her_computer_open(app: str = "xterm") -> str:
     if not exe:
         return f"FAIL 远端只允许打开：{', '.join(sorted(HER_REMOTE_APPS))}"
     if exe == "tilix":
-        script = ("nohup tilix --title='her@C20260514081740' "
+        script = ("nohup tilix --title='her@vps' "
                   ">/dev/null 2>&1 &\n")
     else:
-        script = ("nohup xterm -title 'her@C20260514081740' -geometry 90x26+80+80 "
+        script = ("nohup xterm -title 'her@vps' -geometry 90x26+80+80 "
                   "-bg '#1c1411' -fg '#f5e6d8' >/dev/null 2>&1 &\n")
     try:
         out = _her_desktop_ssh(script, timeout=15)
@@ -7832,11 +9119,11 @@ def t_her_computer_open_browser(url: str = "") -> str:
     if url and not url.startswith(("http://", "https://")):
         url = "https://" + url
     if url:
-        script = ("nohup xterm -title 'her@C20260514081740' "
+        script = ("nohup xterm -title 'her@vps' "
                   "-geometry 100x30+60+60 -bg '#1c1411' -fg '#f5e6d8' "
                   f"-e lynx {shlex.quote(url)} >/dev/null 2>&1 &\n")
     else:
-        script = ("nohup xterm -title 'her@C20260514081740' "
+        script = ("nohup xterm -title 'her@vps' "
                   "-geometry 100x30+60+60 -bg '#1c1411' -fg '#f5e6d8' "
                   "-e lynx >/dev/null 2>&1 &\n")
     out, err = _her_remote(script, 15)
@@ -9862,6 +11149,20 @@ except Exception:
 
 
 TOOL_ARG_ALIASES = {
+    "computer_windows": {},
+    "computer_screenshot": {"window": ["title", "app", "window_title"],
+                            "grid": ["with_grid", "show_grid"]},
+    "computer_click": {"window": ["title", "app", "window_title"],
+                       "element": ["control", "button", "label"],
+                       "cell": ["grid_cell"],
+                       "clicks": ["count", "repeat", "double"],
+                       "x": ["left"], "y": ["top"]},
+    "computer_type": {"window": ["title", "app", "window_title"],
+                      "element": ["control", "field"],
+                      "text": ["content", "value"]},
+    "computer_key": {"key": ["keys", "key_name", "按键"],
+                     "window": ["title", "app", "window_title"],
+                     "repeat": ["times", "count"]},
     "remember": {"summary": ["content", "text", "info", "message", "fact",
                              "value", "memory", "note"],
                  "detail": ["details", "description", "extra", "note_detail"],
@@ -10016,6 +11317,7 @@ TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_
                 "show_canvas": t_show_canvas, "computer_open": t_computer_open,
                 "web_search": t_web_search, "open_url": t_open_url,
                 "computer_click": t_computer_click,
+                "computer_key": t_computer_key,
                 "arrange_windows": t_arrange_windows,
                 "blackboard": t_blackboard,
                 "computer_type": t_computer_type,
@@ -10238,10 +11540,7 @@ class Speaker:
 
     @staticmethod
     def _ffplay() -> str:
-        win = r"C:\Users\Administrator\AppData\Local\Programs\ffmpeg\bin\ffplay.exe"
-        if os.path.exists(win):
-            return win
-        return shutil.which("ffplay") or "ffplay"
+        return os.environ.get("HER_FFPLAY") or shutil.which("ffplay") or "ffplay"
 
     @classmethod
     def _play(cls, path: str) -> None:
@@ -10731,8 +12030,9 @@ class Speaker:
         """直接用 node 跑 CLI 入口，避开 PowerShell/cmd 脚本 shim。"""
         entry = os.environ.get("BL_CLI_ENTRY")
         if not entry and os.name == "nt":
-            entry = (r"C:\Users\Administrator\AppData\Roaming\npm\node_modules"
-                     r"\bailian-cli\dist\bailian.mjs")
+            appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
+            entry = os.path.join(appdata, "npm", "node_modules",
+                                 "bailian-cli", "dist", "bailian.mjs")
         node = shutil.which("node") or "node"
         if entry and os.path.exists(entry):
             return [node, entry] + args
@@ -11577,7 +12877,7 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
         self_repair_used = False
         tool_repair_used = False
         tools_disabled = False
-        for round_no in range(1, 7):
+        for round_no in range(1, 21):
             t_llm = time.time()
             streamed = {"text": "", "emitted": False}
 
@@ -11693,7 +12993,7 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
                                 "tool_call_id": call.get("id", ""),
                                 "content": _tool_text})
             if round_had_tool_failure:
-                if not tool_repair_used and round_no < 6:
+                if not tool_repair_used and round_no < 20:
                     tool_repair_used = True
                     messages.append({"role": "user",
                                     "content": "工具调用失败，请检查参数并重新调用工具；不要编造结果。"})
@@ -11815,7 +13115,9 @@ ACTIVE_BRAIN = {"brain": None}
 BRAIN_NAME = {"name": ""}
 BUS = {"activeSurface": "conversation", "runs": [], "seq": 0,
        "voice": "zh-CN-XiaoxiaoNeural", "pendingAction": None, "canvas": None,
-       "offline": False, "mode": "online", "full_access": False}
+       "offline": False, "mode": "online", "full_access": False,
+       "auto": False, "auto_mode": False, "cua_auto": False,
+       "codePanel": None}
 # 词表（从记忆台账学到的专名）与“不留痕”开关
 VOCAB_FILE = os.path.join(RUN_DIR, "ui", "vocab.json")
 VOCAB = {"terms": []}
@@ -11872,7 +13174,8 @@ if os.name == "nt":
 else:
     CUA_ALLOWED = {
         "notepad": (shutil.which("gedit") or shutil.which("mousepad")
-                    or shutil.which("xed") or ""),
+                    or shutil.which("xed") or shutil.which("featherpad")
+                    or ""),
         "calculator": (shutil.which("gnome-calculator")
                        or shutil.which("galculator")
                        or shutil.which("xcalc") or ""),
@@ -12623,9 +13926,42 @@ def set_full_access(on: bool) -> str:
     FULL_ACCESS["on"] = bool(on)
     with BUS_LOCK:
         BUS["full_access"] = FULL_ACCESS["on"]
+    _save_access_state()
     log_event("full_access", on=FULL_ACCESS["on"])
     return ("已开启完全访问：命令确认卡片将跳过，仍保留破坏性命令拦截与删除备份。"
             if FULL_ACCESS["on"] else "已关闭完全访问，写操作/风险命令将恢复确认。")
+
+
+def set_auto_mode(on: bool) -> str:
+    """GUI 全自动模式：开启后 computer_click/type 直接执行，her 任务敏感命令跳过确认。"""
+    on = bool(on)
+    CUA_AUTO["on"] = on
+    CUA_STATE["auto"] = on
+    with BUS_LOCK:
+        BUS["auto"] = on
+        BUS["auto_mode"] = on
+        BUS["cua_auto"] = on
+    _save_access_state()
+    try:
+        log_event("auto_mode", on=on)
+    except Exception:  # noqa: BLE001
+        pass
+    return ("已开启全自动模式：点击/输入直接执行，her 任务敏感命令不再弹确认。"
+            if on else "已关闭全自动模式：点击/输入与 her 任务敏感命令恢复确认。")
+
+
+_AUTO_ROUTE_ALIASES = frozenset({
+    "/os1/auto", "/os1/auto_mode", "/os1/cua_auto", "/os1/automatic",
+})
+
+
+def _is_auto_route(path: str) -> bool:
+    return path.rstrip("/") in _AUTO_ROUTE_ALIASES
+
+
+def _auto_payload() -> dict:
+    on = bool(CUA_AUTO["on"])
+    return {"auto": on, "auto_mode": on, "cua_auto": on}
 
 
 STRICT_PRIVACY = {"on": False, "prev_mode": "online"}
@@ -12691,6 +14027,43 @@ def restore_mode_state(speaker=None):
     if saved in MODE_LABEL and saved != MODE["name"]:
         set_mode(saved, speaker=speaker, announce=False)
     return MODE["name"]
+
+
+def _access_state_path() -> str:
+    return os.path.join(RUN_DIR, "access_state.json")
+
+
+def _load_access_state() -> dict:
+    data = _load_json(_access_state_path(), {})
+    if isinstance(data, dict):
+        return data
+    return {}
+
+
+def _save_access_state() -> None:
+    try:
+        _save_json(_access_state_path(),
+                   {"cua_auto": bool(CUA_AUTO.get("on")),
+                    "full_access": bool(FULL_ACCESS.get("on"))})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def restore_access_state() -> None:
+    """启动时恢复全自动/完全访问状态。"""
+    data = _load_access_state()
+    if data.get("cua_auto"):
+        CUA_AUTO["on"] = True
+        CUA_STATE["auto"] = True
+        with BUS_LOCK:
+            BUS["auto"] = True
+            BUS["auto_mode"] = True
+            BUS["cua_auto"] = True
+    if data.get("full_access"):
+        FULL_ACCESS["on"] = True
+        with BUS_LOCK:
+            BUS["full_access"] = True
+
 
 
 def set_strict_privacy(on: bool, speaker=None, announce: bool = True) -> str:
@@ -13148,6 +14521,7 @@ def bus_snapshot() -> dict:
         voice_temp = float(VOICE_UI.get("temperature") or 0.7)
         pending = BUS.get("pendingAction")
         canvas = BUS.get("canvas")
+        code_panel = BUS.get("codePanel")
         shimmer = BUS.get("rememberedShimmer")
         if shimmer and time.time() - shimmer.get("at", 0) > 4:
             BUS["rememberedShimmer"] = None
@@ -13203,6 +14577,7 @@ def bus_snapshot() -> dict:
                  "compactMode": False},
         "runs": runs,
         "canvas": canvas,
+        "codePanel": code_panel,
         "pendingAction": pending,
         "undoToast": None,
         "rememberedShimmer": shimmer,
@@ -13224,11 +14599,38 @@ def bus_snapshot() -> dict:
         "visiblePhrases": [],
         "private": PRIVATE["on"],
         "full_access": FULL_ACCESS["on"],
+        "auto": CUA_AUTO["on"],
+        "auto_mode": CUA_AUTO["on"],
+        "cua_auto": CUA_AUTO["on"],
         "strict_privacy": STRICT_PRIVACY["on"],
         "web_patch": _web_patch,
         "vocabulary": {"count": len(vocab_terms()),
                         "terms": vocab_terms()[:20]},
     }
+def _her_code_panel_set(path: str = "", content: str = "",
+                        diff: object = None, mode: str = "") -> None:
+    """记录最近一次代码面板数据，供 os1-her 前端渲染（只读总线）。"""
+    try:
+        with BUS_LOCK:
+            BUS["codePanel"] = {
+                "path": str(path or ""),
+                "content": str(content or "")[:20000],
+                "diff": diff,
+                "mode": str(mode or ""),
+                "at": time.time(),
+            }
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _her_code_panel_get() -> object:
+    try:
+        with BUS_LOCK:
+            return BUS.get("codePanel")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 UI_HTML = """<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -13475,6 +14877,46 @@ def execute_mail_draft(draft: dict) -> str:
     return label
 
 
+def handle_cua_pending(text: str) -> str | None:
+    """处理界面文字回复对本地 GUI 待确认动作的确认/取消。"""
+    with BUS_LOCK:
+        pending = BUS.get("pendingAction")
+        if not pending or pending.get("source") != "cua":
+            return None
+        action_id = str(pending.get("id"))
+    draft = PENDING_CUA.get(action_id)
+    if not draft:
+        with BUS_LOCK:
+            cur = BUS.get("pendingAction")
+            if cur and str(cur.get("id")) == action_id:
+                BUS["pendingAction"] = None
+        return None
+    compact = str(text or "").replace(" ", "").lower()
+    confirm_words = ("确认", "确定", "执行", "doit", "do", "yes", "可以", "好吧", "点吧", "按吧")
+    cancel_words = ("取消", "算了", "不要", "别动", "cancel", "no")
+    if any(w in compact for w in cancel_words):
+        with BUS_LOCK:
+            cur = BUS.get("pendingAction")
+            if cur and str(cur.get("id")) == action_id:
+                BUS["pendingAction"] = None
+        PENDING_CUA.pop(action_id, None)
+        log_event("cua_cancel", id=action_id)
+        return "已取消电脑操作"
+    if any(w in compact for w in confirm_words):
+        with BUS_LOCK:
+            cur = BUS.get("pendingAction")
+            if cur and str(cur.get("id")) == action_id:
+                BUS["pendingAction"] = None
+        PENDING_CUA.pop(action_id, None)
+        try:
+            reply = execute_cua_draft(draft)
+        except Exception as exc:  # noqa: BLE001
+            reply = f"电脑操作失败：{str(exc)[:160]}"
+        log_event("cua_confirm", id=action_id, ok=not reply.startswith("电脑操作失败"))
+        return reply
+    return None
+
+
 def handle_mail_pending(text: str) -> str | None:
     with BUS_LOCK:
         pending = BUS.get("pendingAction")
@@ -13597,6 +15039,12 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
         _patched = ensure_web_ui_patched(OS1_DIST)
         if _patched:
             print(f"[UI] 已应用前端语音打断补丁: {_patched}", flush=True)
+        try:
+            from code_panel_ui_patch import patch_index as _patch_code_panel
+            if _patch_code_panel(os.path.join(OS1_DIST, "index.html")):
+                print("[UI] 已应用代码面板补丁", flush=True)
+        except Exception as _exc:  # noqa: BLE001
+            print(f"[UI] 代码面板补丁失败: {_exc}", flush=True)
         try:
             from web_ui_patch import WEB_PATCH_MISSING
             if WEB_PATCH_MISSING:
@@ -14049,6 +15497,8 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
             elif path.startswith("/os1/full_access"):
                 self._send(200, json.dumps({"full_access": FULL_ACCESS["on"]},
                                            ensure_ascii=False))
+            elif _is_auto_route(path):
+                self._send(200, json.dumps(_auto_payload(), ensure_ascii=False))
             elif os.path.isdir(OS1_DIST):
                 self._serve_static(path)
             elif path in ("/", "/index.html"):
@@ -14118,6 +15568,14 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
                 reply = set_full_access(want)
                 self._send(200, json.dumps({"ok": True, "full_access": FULL_ACCESS["on"],
                                             "reply": reply}, ensure_ascii=False))
+            elif _is_auto_route(path):
+                body = self._read_json()
+                key = next((k for k in ("on", "auto", "auto_mode", "cua_auto")
+                            if k in body), "on")
+                reply = set_auto_mode(bool(body.get(key)))
+                self._send(200, json.dumps(
+                    {"ok": True, **_auto_payload(), "reply": reply},
+                    ensure_ascii=False))
             elif path == "/os1/vocab":
                 body = self._read_json()
                 if body.get("learn"):
@@ -15171,6 +16629,7 @@ def _run_ptt_linux(a, speaker: Speaker, brain, messages) -> None:
         restore_mode_state(speaker)
     elif local_brain_active():
         speaker.set_voice("huihui")
+    restore_access_state()
     if not a.no_ui:
         with BUS_LOCK:
             BUS["voice"] = speaker.voice_id
@@ -15274,6 +16733,7 @@ def run_ptt(a, speaker: Speaker, brain, messages) -> int:
         restore_mode_state(speaker)  # 重启后沿用上次的模式
     elif local_brain_active():
         speaker.set_voice("huihui")
+    restore_access_state()
     if not a.no_ui:
         with BUS_LOCK:
             BUS["voice"] = speaker.voice_id
