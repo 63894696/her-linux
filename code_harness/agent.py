@@ -36,6 +36,24 @@ Keep text concise; spend output tokens on correct tool arguments.
 """
 
 
+MAX_AGENTS_CHARS = 12_000
+
+
+def _workspace_rules(workspace: Workspace) -> str:
+    path = workspace.root / "AGENTS.md"
+    try:
+        if not path.is_file():
+            return ""
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    if len(text) > MAX_AGENTS_CHARS:
+        text = text[:MAX_AGENTS_CHARS] + "\n...(truncated)"
+    return "Workspace rules from AGENTS.md (follow them):\n" + text
+
+
 def _fingerprint(workspace: Workspace) -> str:
     values = workspace.content_hashes()
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
@@ -109,7 +127,8 @@ def run_task(config: HarnessConfig, model: ModelClient | None = None) -> dict[st
     client = model or ModelClient(*config.endpoint(), timeout_s=600.0)
     hint = skill_hint(config.prompt)
     lesson = failure_hint(config.prompt)
-    extra = "\n\n".join(x for x in (hint, lesson) if x)
+    rules = _workspace_rules(workspace)
+    extra = "\n\n".join(x for x in (rules, hint, lesson) if x)
     system_content = SYSTEM + ("\n\n" + extra if extra else "")
     messages = [
         {"role": "system", "content": system_content},
