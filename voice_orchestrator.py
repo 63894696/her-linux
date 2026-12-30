@@ -21,7 +21,8 @@ ASR 服务开关（独立于对话）：
 
 其它：
     --brain tesseracted|bailian|local|agnes（默认 tesseracted=Kolibri-1.1）；
-    mcp_tools/mcp_call 可接本机 MCP 服务；
+    --backend baidu（或说「百度模式」）用真实 Firefox 走 chat.baidu.com 多轮问答；
+    说「退出百度模式」回到助手；mcp_tools/mcp_call 可接本机 MCP 服务；
     --text "..." 跳过 ASR 跑一轮；--no-tts 只打字不出声。
 """
 from __future__ import annotations
@@ -62,6 +63,14 @@ try:
     from local_file_tools import WRITE_FILE_TOOL, t_write_file
 except ImportError:  # 作为包导入时
     from .local_file_tools import WRITE_FILE_TOOL, t_write_file  # type: ignore
+try:
+    import lightpanda_web
+except ImportError:  # 作为包导入时
+    from . import lightpanda_web  # type: ignore
+try:
+    import baidu_chat
+except ImportError:  # 作为包导入时
+    from . import baidu_chat  # type: ignore
 
 ASR_BASE = "http://127.0.0.1:8731"
 AUTH_FILE = os.path.join(os.path.expanduser("~"), ".voice_input", "auth_token")
@@ -280,6 +289,15 @@ SYSTEM = """你是一个本地语音助手（可语音对话,可办事）。用�
     也不要说自己不能上网；打开网站用 open_url（传 url），
     computer_open 的 browser 也能带 url 参数。用户说“打开某某官网”时直接调用。
     需要读取网页正文/搜索结果详情时用 read_webpage（传 url）。
+    网页由 JavaScript 动态生成，read_webpage 读不到内容时，改用 lightpanda_read(url, mode="markdown", max_chars=6000)。
+    在网页上填表/下拉/点按钮/按键（不需要看画面）时用 lightpanda_form(url, fill, select, click, press, wait, dump)：
+    fill/select 传 {"选择器": "值"}（如 {"#q": "关键词"}），click/press 传字符串或列表（如 "button[type=submit]"、"Enter"），
+    wait 传等待出现的选择器；只填表不提交时不要传 click/press；返回结果页内容。先 lightpanda_read 看清字段再填。
+    需要读取或操作已登录的网站时：先让用户在 Firefox 登录该网站，再用 lightpanda_import_cookies(domain)
+    （如 "example.com"）把 Firefox 里该网站的 Cookie 导入 Lightpanda 会话，之后 lightpanda_read / lightpanda_form 就能访问登录后的内容。
+    只导入未过期的 Cookie（含 HttpOnly），不含 localStorage；不要自动导入，用户要求或在登录后需要继续读页时才用。
+    需要真实画面、登录、扫码/两步验证、下载或复杂交互时，直接用 open_url 或 computer_* 打开 Firefox，
+    由用户登录（要用户接手时用 her_computer_handoff）。Lightpanda 不渲染画面，也不处理登录。
 13. 只有用户明确说“辩论一下/给我正反方/两边观点”时才用 debate 工具；
     那会跑三轮，很慢，普通提问不要用。
 12. 本助手有三档模式：在线模式（云端大脑 + 全部工具）、混合模式（本地大脑 +
@@ -1229,7 +1247,7 @@ TOOLS_OFFLINE = list(TOOLS)
 SYSTEM_HYBRID = """你是一个本地语音助手：推理在本机模型完成，但可以调用联网工具。
 先直接回答；需要最新信息或远程动作时再调用工具，并在动作前说一句“这会联网”。
 联网工具：mail_*（邮件）、caldav_*（个人日程）、vps_exec（VPS）、
-web_search / open_url（网页搜索/打开网址）、read_image / read_video / image_generate（读图/读视频/生图）、
+web_search / open_url（网页搜索/打开网址）、lightpanda_read / lightpanda_form（读动态网页/填表）、lightpanda_import_cookies（导入 Firefox Cookie 读登录后网页）、read_image / read_video / image_generate（读图/读视频/生图）、
 her_computer_*（远端虚拟桌面）。
 本机工具：search_files / read_file / write_file / run_command / remember(category,summary,detail) / recall_memory /
 inbox_add / show_canvas / computer_*（点击与输入只生成待确认动作）/
@@ -1708,6 +1726,7 @@ CLOUD_TOOLS = {"vps_exec", "mail_refresh", "mail_send", "mail_reply",
                "read_image", "image_generate",
                "web_search", "open_url",
                "read_webpage",
+               "lightpanda_read", "lightpanda_form", "lightpanda_import_cookies",
                "her_computer_screenshot", "her_computer_click",
                "her_computer_type", "her_computer_key",
                "her_computer_windows", "her_computer_open",
@@ -2366,6 +2385,49 @@ def t_read_webpage(url: str) -> str:
         out.append("标题：" + title[:200])
     out.append("正文：" + body[:3500])
     return "\n".join(out)[:4000]
+
+
+def t_lightpanda_read(url: str, mode: str = "markdown",
+                      max_chars: int = 6000) -> str:
+    """用 Lightpanda 读取网页（执行 JS，不渲染画面）。"""
+    try:
+        text = lightpanda_web.read_page(url, mode=mode, max_chars=max_chars)
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL Lightpanda 读页失败：{str(exc)[:200]}"
+    cua_activity("Lightpanda 读页", str(url)[:120])
+    return text
+
+
+def t_lightpanda_form(url: str = "", fill=None, click=None, press=None,
+                      select=None, wait: str = "", dump: str = "markdown",
+                      max_chars: int = 6000) -> str:
+    """用 Lightpanda 打开网页并填表/下拉/点击/按键，返回结果页面。"""
+    if not _her_permission_allowed("act"):
+        return "FAIL 权限不足：缺少 act 范围"
+    try:
+        session = lightpanda_web.persistent_session()
+        out = lightpanda_web.form_page(
+            url=url, fill=fill, select=select, click=click, press=press,
+            wait=wait, dump=dump, max_chars=max_chars, session=session)
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL Lightpanda 网页操作失败：{str(exc)[:200]}"
+    cua_activity("Lightpanda 网页操作", str(url or "当前页")[:120])
+    return out.get("text") or "完成"
+
+
+def t_lightpanda_import_cookies(domain: str, profile: str = "") -> str:
+    """从 Firefox 导入指定网站的 Cookie 到 Lightpanda 会话（需先在 Firefox 登录）。"""
+    if not _her_permission_allowed("act"):
+        return "FAIL 权限不足：缺少 act 范围"
+    try:
+        session = lightpanda_web.persistent_session()
+        out = lightpanda_web.import_firefox_cookies(
+            domain, profile=profile, session=session)
+    except Exception as exc:  # noqa: BLE001
+        return f"FAIL 导入 Firefox Cookie 失败：{str(exc)[:200]}"
+    cua_activity("导入 Firefox Cookie", str(domain)[:120])
+    return (f"已从 Firefox 导入 {out['count']} 条 {out['domain']} 的 Cookie，"
+            "Lightpanda 现在可以访问登录后的页面。")
 
 
 
@@ -11368,6 +11430,9 @@ TOOL_RUNNERS = {"call_tool": t_call_tool, "search_files": t_search_files, "read_
                 "her_computer_instant": t_her_computer_instant_command,
                 "her_computer_act": t_her_computer_act,
                 "read_webpage": t_read_webpage,
+                "lightpanda_read": t_lightpanda_read,
+                "lightpanda_form": t_lightpanda_form,
+                "lightpanda_import_cookies": t_lightpanda_import_cookies,
                 "file_replace": t_file_replace,
                 "apply_patch": t_apply_patch,
                 "edit_file": t_edit_file,
@@ -12841,6 +12906,59 @@ def process_turn(brain, messages, user_text, speaker: Speaker | None = None,
             say_local(speaker, reply, tts=True)
         return reply
 
+    # 对话后端切换：agent（助手） <-> baidu
+    _backend_map = {
+        "百度模式": "baidu", "baidu模式": "baidu", "百度对话": "baidu",
+        "文心模式": "baidu", "文心一言": "baidu",
+        "网页对话": "baidu", "网页对话模式": "baidu",
+        "助手模式": "agent", "退出百度模式": "agent", "退出百度对话": "agent",
+        "退出文心模式": "agent", "回到助手": "agent", "切换助手": "agent",
+    }
+    _backend_target = _backend_map.get(_mode_norm.lower())
+    if _backend_target:
+        reply = set_chat_backend(_backend_target)
+        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "assistant", "content": reply})
+        print(f"助手: {reply}", flush=True)
+        log_event("reply", brain=BRAIN_NAME["name"], text=reply,
+                  total_s=round(time.time() - t_start, 1))
+        if reply_cb:
+            reply_cb(reply)
+        if tts and speaker:
+            if status_cb:
+                status_cb("speaking")
+            say_local(speaker, reply, tts=True)
+        return reply
+    if CHAT_BACKEND["name"] == "baidu":
+        _label = "百度"
+        _exit_hint = "退出百度模式"
+        if MODE["name"] == "offline":
+            reply = (f"现在是离线模式，{_label}模式需要联网。"
+                     f"请先说「在线模式」，或说「{_exit_hint}」。")
+        elif _mode_norm.lower() in ("新对话", "清空对话", "重新开始", "换个话题", "新话题"):
+            reset_baidu_chat()
+            reply = f"好，{_label}对话重新开始。直接问下一个问题。"
+        else:
+            question = re.sub(r"^\[当前屏幕：[^\]]*\]\n", "", txt).strip() or txt
+            if status_cb:
+                status_cb("thinking")
+            res = baidu_chat.ask(question, history=BAIDU_CHAT["history"])
+            _history = BAIDU_CHAT["history"]
+            reply = str(res.get("text") or "").strip() or f"{_label} 没有返回内容"
+            if res.get("ok"):
+                _history.append({"q": question, "a": reply})
+                del _history[:-6]
+        print(f"助手({_label}): {reply}", flush=True)
+        log_event("reply", brain="baidu", text=reply,
+                  total_s=round(time.time() - t_start, 1))
+        if reply_cb:
+            reply_cb(reply)
+        if tts and speaker:
+            if status_cb:
+                status_cb("speaking")
+            say_local(speaker, reply, tts=True)
+        return reply
+
     has_tools = getattr(brain, "supports_tools", True)
     tools = [] if not has_tools else (
         TOOLS_OFFLINE if MODE["name"] == "offline" else TOOLS)
@@ -14018,6 +14136,50 @@ def set_mode(mode, speaker=None, announce: bool = True) -> str:
         except Exception:  # noqa: BLE001
             pass
     return f"已切换到{MODE_LABEL[mode]}"
+
+
+# 对话后端：agent=助手（本地工具/大脑）；
+# baidu=百度文心助手（真实 Firefox 驱动 chat.baidu.com）
+CHAT_BACKEND = {"name": "agent"}
+CHAT_BACKEND_LABEL = {"agent": "助手模式", "baidu": "百度模式"}
+BAIDU_CHAT = {"history": []}
+
+
+def reset_baidu_chat() -> None:
+    BAIDU_CHAT["history"].clear()
+    try:
+        baidu_chat.reset_conversation()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def set_chat_backend(name) -> str:
+    """切换对话后端：agent（助手）或 baidu（百度文心助手）。"""
+    mode = str(name or "").strip().lower()
+    if mode not in CHAT_BACKEND_LABEL:
+        return f"未知对话后端：{mode}"
+    prev = CHAT_BACKEND["name"]
+    CHAT_BACKEND["name"] = mode
+    if prev == "baidu" and mode != "baidu":
+        try:
+            baidu_chat.close_session()
+        except Exception:  # noqa: BLE001
+            pass
+        BAIDU_CHAT["history"].clear()
+    elif mode == "baidu":
+        reset_baidu_chat()
+    else:
+        BAIDU_CHAT["history"].clear()
+    try:
+        log_event("chat_backend", backend=mode)
+    except Exception:  # noqa: BLE001
+        pass
+    if mode == "baidu":
+        return ("已切换到百度模式：用真实 Firefox 打开百度文心助手回答，支持连续追问；"
+                "说「退出百度模式」回到助手。")
+    if prev == "baidu":
+        return "已退出百度模式，回到助手。"
+    return "已回到助手模式。"
 
 
 def restore_mode_state(speaker=None):
@@ -16824,6 +16986,10 @@ def main() -> int:
     ap.add_argument("--mode", choices=["online", "hybrid", "offline"],
                     help="启动模式：online=云端脑+全工具；hybrid=本地脑+云端工具；"
                          "offline=本地脑+本机工具。运行中可说“混合模式/离线模式/在线模式”切换")
+    ap.add_argument("--backend", choices=["agent", "baidu"], default="",
+                    help="对话后端：agent=助手（默认）；"
+                         "baidu=百度文心助手（真实 Firefox）。"
+                         "运行中可说「百度模式 / 退出百度模式」切换")
     ap.add_argument("--offline", action="store_true",
                     help="等同 --mode offline（保留旧参数）")
     ap.add_argument("--offline-base", default="",
@@ -16901,6 +17067,8 @@ def main() -> int:
     brain = OfflineSwitchBrain(lambda: brains[a.brain]())
     BRAIN_NAME["name"] = a.brain
     ACTIVE_BRAIN["brain"] = brain
+    if getattr(a, "backend", "") == "baidu":
+        set_chat_backend("baidu")
     start_mode = getattr(a, "mode", "") or ("offline" if getattr(a, "offline", False) else "")
     if start_mode:
         set_mode(start_mode, speaker=speaker, announce=False)
