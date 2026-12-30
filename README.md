@@ -13,7 +13,8 @@ her is a voice-first companion that turns conversation into real work on your Li
 ### What makes her useful
 
 - **Voice that feels present.** A browser voice loop with push-to-talk, speech recognition, reasoning, and spoken replies. Connect the providers you already use through environment variables or local config.
-- **A coding partner that shows its work.** `code_harness/` adds focused toolsets, permission gates, reusable skills, and run tracking. The Web UI code panel follows `/os1/events` in real time, renders read output and line-numbered diffs, and keeps a reopen button after you close it.
+- **A coding partner that shows its work.** `code_harness/` adds focused toolsets, permission gates, reusable skills, and run tracking. It also supports tool allowlists, lazy `AGENTS.md` rules, deterministic pre/post command hooks, grouped search results, prompt-cache hit tracking, concurrent job conflict notices, and optional automatic tier routing (`tier="auto"`). The Web UI code panel follows `/os1/events` in real time, renders read output and line-numbered diffs, and keeps a reopen button after you close it.
+- **Web reading and an independent chat backend.** Lightpanda tools read JavaScript pages, fill forms, and import cookies for one site at a time from your Firefox profile when you ask. A separate Baidu chat backend (`--backend baidu`, or say “百度模式”) answers through a real Firefox on chat.baidu.com without using the assistant brain or writing to its message history.
 - **Desktop help with guardrails.** Task control, desktop activity, memory nudge, and automation helpers sit behind explicit confirmation. Full access and GUI automatic mode are off by default, even on a fresh install.
 - **Quietly local.** The Web UI binds `127.0.0.1:8740` and protects API and WebSocket requests with a token. Runtime data stays in `runs/`, outside version control.
 
@@ -32,7 +33,8 @@ her 是一个把对话变成真实行动的 Linux 语音助手。你可以像和
 ### 她有什么不同
 
 - **有陪伴感的语音交互。** 浏览器里完成按住说话、语音识别、推理和语音回复。已经接入的服务可通过环境变量或本地配置继续使用。
-- **把过程摊开给你看的编程搭档。** `code_harness/` 提供精简/完整工具集、权限门槛、可复用技能与运行记录。Web UI 代码面板实时订阅 `/os1/events`，显示读取内容与带真实行号的差异；关闭后仍保留恢复入口。
+- **把过程摊开给你看的编程搭档。** `code_harness/` 提供精简/完整工具集、权限门槛、可复用技能与运行记录，也支持工具白名单、按路径懒加载 `AGENTS.md`、确定性的 pre/post 命令钩子、分组搜索结果、提示词缓存命中统计、并发任务文件冲突提示，以及可选的自动模型分档（`tier="auto"`）。Web UI 代码面板实时订阅 `/os1/events`，显示读取内容与带真实行号的差异；关闭后仍保留恢复入口。
+- **网页读取与独立对话后端。** Lightpanda 工具可读取动态网页、填表，并在你要求时按单个网站从 Firefox 配置导入 Cookie。独立的后端 `--backend baidu`（或说「百度模式」）用真实 Firefox 在 chat.baidu.com 回答，不经过助手大脑，也不写入助手消息历史。
 - **有边界的桌面协助。** 任务控制、桌面活动记录、记忆提醒和自动化工具都放在明确确认之后。完全访问和图形界面自动模式默认关闭，全新安装也不会自动打开。
 - **安静地待在你的机器上。** Web UI 只监听 `127.0.0.1:8740`，API 与 WebSocket 请求需要令牌。运行数据留在 `runs/`，不进入版本库。
 
