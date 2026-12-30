@@ -122,10 +122,14 @@ class Workspace:
                 break
         return "\n".join(rows) if rows else "(empty directory)"
 
-    def search_text(self, query: str, glob: str = "", max_results: int = 80) -> str:
+    def search_text(self, query: str, glob: str = "", max_results: int = 80,
+                    max_per_file: int = 12) -> str:
+        """Search exact text and group hits per file to save tokens."""
         if not query:
             raise WorkspaceError("query must not be empty")
-        hits = []
+        blocks: list[str] = []
+        total = 0
+        truncated = False
         for rel, p in self._walk_files():
             if glob and not (fnmatch.fnmatch(rel, glob)
                              or fnmatch.fnmatch(Path(rel).name, glob)):
@@ -136,13 +140,32 @@ class Workspace:
                 text = p.read_text(encoding="utf-8", errors="strict")
             except (OSError, UnicodeError):
                 continue
+            rows = []
+            file_hits = 0
             for lineno, line in enumerate(text.splitlines(), 1):
-                if query in line:
-                    hits.append(f"{rel}:{lineno}: {line.strip()[:240]}")
-                    if len(hits) >= max_results:
-                        hits.append(f"[truncated at {max_results} matches]")
-                        return "\n".join(hits)
-        return "\n".join(hits) if hits else f"no matches for {query!r}"
+                if query not in line:
+                    continue
+                file_hits += 1
+                total += 1
+                if len(rows) < max_per_file:
+                    rows.append(f"  {lineno}: {line.strip()[:200]}")
+                if total >= max_results:
+                    truncated = True
+                    break
+            if not rows:
+                continue
+            header = f"{rel} ({file_hits} hit{'s' if file_hits != 1 else ''})"
+            if file_hits > len(rows):
+                rows.append(f"  [+{file_hits - len(rows)} more in file]")
+            blocks.append("\n".join([header] + rows))
+            if truncated:
+                break
+        if not blocks:
+            return f"no matches for {query!r}"
+        summary = f"[search] hits={total} files={len(blocks)}"
+        if truncated:
+            summary += f" (truncated at {max_results})"
+        return summary + "\n" + "\n".join(blocks)
 
     def restore_protected(self) -> list[str]:
         """Restore protected files changed by any tool, including shell writes."""

@@ -50,12 +50,17 @@ class ModelClient:
         except (KeyError, IndexError, TypeError) as exc:
             raise ModelError(f"malformed model response: {str(data)[:400]}") from exc
         usage = data.get("usage") or {}
+        details = usage.get("prompt_tokens_details") or {}
+        cached = usage.get("prompt_cache_hit_tokens")
+        if cached is None:
+            cached = details.get("cached_tokens", 0)
         return {
             "message": message,
             "usage": {
                 "prompt_tokens": usage.get("prompt_tokens", 0),
                 "completion_tokens": usage.get("completion_tokens", 0),
                 "total_tokens": usage.get("total_tokens", 0),
+                "cached_tokens": int(cached or 0),
             },
             "wall_s": round(time.time() - started, 1),
         }

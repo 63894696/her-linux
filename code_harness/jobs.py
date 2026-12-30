@@ -22,6 +22,33 @@ class JobStore:
         self._workers: dict[str, threading.Thread] = {}
         self._secrets: dict[str, str] = {}
         self._cancelled: set[str] = set()
+        self._active_workdirs: dict[str, str] = {}
+
+    def _conflicts_for(self, workdir: str, job_id: str, touched: list[str]) -> list[dict[str, Any]]:
+        found = []
+        wanted = set(touched)
+        if not wanted or not os.path.isdir(self.job_dir):
+            return found
+        try:
+            names = sorted(os.listdir(self.job_dir))[-200:]
+        except OSError:
+            return found
+        for name in names:
+            if name == job_id:
+                continue
+            record_path = os.path.join(self.job_dir, name, "job.json")
+            try:
+                with open(record_path, encoding="utf-8") as fh:
+                    other = json.load(fh)
+            except (OSError, json.JSONDecodeError):
+                continue
+            if os.path.abspath(str(other.get("workdir") or "")) != workdir:
+                continue
+            overlap = sorted(wanted & set(other.get("touched_files") or []))
+            if overlap:
+                found.append({"job_id": name, "files": overlap[:20]})
+        found.sort(key=lambda item: item["job_id"], reverse=True)
+        return found[:5]
 
     def _paths(self, job_id: str) -> dict[str, str]:
         if not job_id or any(ch not in "abcdefghijklmnopqrstuvwxyz0123456789_-"
@@ -62,10 +89,16 @@ class JobStore:
             "status": "queued",
             "submitted_at": time.time(),
             "workdir": safe_request["workdir"],
-            "tier": config.tier,
+            "tier": config.resolved_tier(),
             "task_id": config.task_id,
             "pid": None,
         }
+        with self._lock:
+            active = [jid for jid, wd in self._active_workdirs.items()
+                      if wd == safe_request["workdir"]]
+            if active:
+                record["conflicts"] = active
+            self._active_workdirs[job_id] = safe_request["workdir"]
         self._write_json(paths["record"], record)
         thread = threading.Thread(target=self._run, args=(job_id,), daemon=True,
                                   name=f"code-job-{job_id}")
@@ -100,11 +133,25 @@ class JobStore:
                 record["error"] = f"runner exited rc={rc} without result.json"
             else:
                 record["status"] = "done"
+                try:
+                    result_data = self._read_json(paths["result"])
+                    touched = [x.get("path") for x in result_data.get("touched_files", [])
+                               if isinstance(x, dict) and x.get("path")]
+                    if touched:
+                        record["touched_files"] = touched[:50]
+                        workdir = os.path.abspath(str(record.get("workdir") or ""))
+                        file_conflicts = self._conflicts_for(workdir, job_id, touched)
+                        if file_conflicts:
+                            record["file_conflicts"] = file_conflicts
+                except (OSError, json.JSONDecodeError):
+                    pass
         except Exception as exc:  # noqa: BLE001 - persisted for polling caller
             record["status"] = "failed"
             record["error"] = f"{type(exc).__name__}: {exc}"
         record["finished_at"] = time.time()
         self._cancelled.discard(job_id)
+        with self._lock:
+            self._active_workdirs.pop(job_id, None)
         self._write_json(paths["record"], record)
 
     def cancel(self, job_id: str) -> dict[str, Any]:
@@ -146,8 +193,8 @@ class JobStore:
                         key: result.get(key) for key in (
                             "status", "passed", "failure_code", "why", "rounds",
                             "tool_calls", "successful_edits", "edit_failures",
-                            "verification_runs", "tokens", "elapsed_s", "touched_files",
-                            "policy_violations",
+                            "verification_runs", "tokens", "cache_hit_rate", "elapsed_s",
+                            "touched_files", "policy_violations",
                         )
                     }
             except (OSError, json.JSONDecodeError) as exc:

@@ -7,9 +7,12 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
+from pathlib import Path
+
 from .commands import bash_path
 from .commands import CommandRunner
 from .edits import exact_replace, list_functions, replace_function
+from .hooks import run_hooks
 from .workspace import Workspace, WorkspaceError
 
 
@@ -23,7 +26,18 @@ def _schema(name: str, description: str, properties: dict,
     }}
 
 
-def tool_schemas(mode: str = "full") -> list[dict]:
+MAX_LAZY_RULES_CHARS = 8000
+
+
+def tool_schemas(mode: str = "full", allowed_tools: list[str] | None = None) -> list[dict]:
+    schemas = _tool_schemas(mode)
+    if allowed_tools:
+        allowed = set(allowed_tools)
+        schemas = [s for s in schemas if s["function"]["name"] in allowed]
+    return schemas
+
+
+def _tool_schemas(mode: str = "full") -> list[dict]:
     if mode == "slim":
         return [
             _schema("read_file", "Read a UTF-8 text file with line numbers. Read before editing.",
@@ -114,6 +128,40 @@ class ToolRuntime:
     test_results: list[dict[str, Any]] = field(default_factory=list)
     policy_violations: list[str] = field(default_factory=list)
     last_command: str = ""
+    allowed_tools: list[str] = field(default_factory=list)
+    hooks: list[dict[str, Any]] = field(default_factory=list)
+    loaded_rules: set[str] = field(default_factory=set)
+
+    def _lazy_rules(self, rel: str) -> str:
+        """Load the nearest unloaded AGENTS.md for a touched path."""
+        if not rel:
+            return ""
+        parts = Path(rel).parts[:-1]
+        chunks: list[str] = []
+        for depth in range(len(parts), -1, -1):
+            rule_rel = "/".join((*parts[:depth], "AGENTS.md"))
+            if rule_rel in self.loaded_rules:
+                continue
+            path = self.workspace.root / rule_rel
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            self.loaded_rules.add(rule_rel)
+            if text:
+                if len(text) > MAX_LAZY_RULES_CHARS:
+                    text = text[:MAX_LAZY_RULES_CHARS] + "\n...(truncated)"
+                chunks.append(f"Rules from {rule_rel} (follow them):\n{text}")
+        return "\n\n".join(chunks)
+
+    @staticmethod
+    def _append_rules(result: dict[str, Any], rules: str) -> dict[str, Any]:
+        if rules:
+            out = str(result.get("output", ""))
+            result["output"] = (out + "\n\n" + rules) if out else rules
+        return result
 
     def _require_read(self, rel: str) -> str | None:
         if os.path.exists(self.workspace.root / rel) and rel not in self.read_paths:
@@ -123,6 +171,24 @@ class ToolRuntime:
 
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self.tool_calls += 1
+        if self.allowed_tools and name not in self.allowed_tools:
+            return {"ok": False, "output": f"[policy] tool not allowed: {name}"}
+        pre = run_hooks(self.hooks, "pre", name, args, str(self.workspace.root))
+        if pre["blocked"]:
+            last = pre["results"][-1]
+            return {"ok": False,
+                    "output": f"[hook blocked] {last['name']}: {last['output']}"}
+        result = self._execute(name, args)
+        post = run_hooks(self.hooks, "post", name, args, str(self.workspace.root),
+                         str(result.get("output", "")))
+        notes = [f"[hook {r['name']} rc={r['rc']}] {r['output']}"
+                 for r in post["results"] if r["output"]]
+        if notes:
+            result["output"] = (str(result.get("output", "")) + "\n"
+                                + "\n".join(notes))
+        return result
+
+    def _execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
             if name == "list_files":
                 return {"ok": True, "output": self.workspace.list_files(
@@ -138,7 +204,9 @@ class ToolRuntime:
                                      for i, line in enumerate(selected))
                 if offset + len(selected) <= len(lines):
                     numbered += f"\n[truncated; {len(lines)} lines total, use offset]"
-                return {"ok": True, "output": numbered or "(empty file)"}
+                return self._append_rules(
+                    {"ok": True, "output": numbered or "(empty file)"},
+                    self._lazy_rules(rel))
             if name == "search_text":
                 return {"ok": True, "output": self.workspace.search_text(
                     str(args.get("query", "")), str(args.get("glob") or ""))}
@@ -161,7 +229,9 @@ class ToolRuntime:
                     self.edit_failures += 1
                 elif result.changed:
                     self.successful_edits += 1
-                return {"ok": result.ok, "output": result.message}
+                return self._append_rules(
+                    {"ok": result.ok, "output": result.message},
+                    self._lazy_rules(rel))
             if name == "edit_function":
                 path = str(args.get("path", ""))
                 rel, _ = self.workspace.read_text(path)
@@ -183,7 +253,9 @@ class ToolRuntime:
                     self.edit_failures += 1
                 elif result.changed:
                     self.successful_edits += 1
-                return {"ok": result.ok, "output": result.message}
+                return self._append_rules(
+                    {"ok": result.ok, "output": result.message},
+                    self._lazy_rules(rel))
             if name == "write_file":
                 path = str(args.get("path", ""))
                 rel = self.workspace.resolve(path).relative_to(self.workspace.root).as_posix()
@@ -201,7 +273,8 @@ class ToolRuntime:
                 self.edits += 1
                 self.workspace.write_text(rel, str(args.get("content", "")))
                 self.successful_edits += 1
-                return {"ok": True, "output": f"wrote {rel}"}
+                return self._append_rules({"ok": True, "output": f"wrote {rel}"},
+                                          self._lazy_rules(rel))
             if name in ("run_command", "run_tests"):
                 if name == "run_tests":
                     pattern = str(args.get("pattern") or "").strip()

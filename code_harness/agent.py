@@ -121,13 +121,16 @@ def run_task(config: HarnessConfig, model: ModelClient | None = None) -> dict[st
     deadline = started + config.timeout_s
     workspace = Workspace(config.workdir, config.protected_paths, config.protect_tests)
     runner = CommandRunner(str(workspace.root), config.command_timeout_s)
+    rules = _workspace_rules(workspace)
     runtime = ToolRuntime(workspace=workspace, runner=runner,
                           test_command=config.test_command,
-                          protect_tests=config.protect_tests)
+                          protect_tests=config.protect_tests,
+                          allowed_tools=list(config.allowed_tools),
+                          hooks=list(config.hooks),
+                          loaded_rules={"AGENTS.md"} if rules else set())
     client = model or ModelClient(*config.endpoint(), timeout_s=600.0)
     hint = skill_hint(config.prompt)
     lesson = failure_hint(config.prompt)
-    rules = _workspace_rules(workspace)
     extra = "\n\n".join(x for x in (rules, hint, lesson) if x)
     system_content = SYSTEM + ("\n\n" + extra if extra else "")
     messages = [
@@ -149,9 +152,10 @@ def run_task(config: HarnessConfig, model: ModelClient | None = None) -> dict[st
                          "content": "No automatic test/task gate was supplied. You may edit and "
                                     "run checks, but the result will be needs_review rather "
                                     "than passed; the orchestrator must verify separately."})
-    tools = tool_schemas(getattr(config, "toolset", "full"))
+    tools = tool_schemas(getattr(config, "toolset", "full"), list(config.allowed_tools))
     trace: list[dict[str, Any]] = []
-    total_tokens = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    total_tokens = {"prompt_tokens": 0, "completion_tokens": 0,
+                    "total_tokens": 0, "cached_tokens": 0}
     status = "failed"
     reason = ""
     rounds = 0
@@ -243,8 +247,13 @@ def run_task(config: HarnessConfig, model: ModelClient | None = None) -> dict[st
             signature = name + ":" + json.dumps(args, sort_keys=True, ensure_ascii=False)
             round_signatures.append(signature)
 
+        prompt_tokens = total_tokens["prompt_tokens"]
+        cache_rate = (round(total_tokens["cached_tokens"] / prompt_tokens, 3)
+                      if prompt_tokens else 0.0)
         _meter = {"total_tokens": total_tokens["total_tokens"],
                   "token_budget": config.token_budget,
+                  "cached_tokens": total_tokens["cached_tokens"],
+                  "cache_hit_rate": cache_rate,
                   "elapsed_s": round(time.time() - started, 1),
                   "timeout_s": config.timeout_s}
         entry["meter"] = _meter
@@ -252,6 +261,7 @@ def run_task(config: HarnessConfig, model: ModelClient | None = None) -> dict[st
                          "content": ("Meter: tokens="
                                     + str(_meter["total_tokens"])
                                     + "/" + str(_meter["token_budget"])
+                                    + ", cache_hit=" + str(round(cache_rate * 100)) + "%"
                                     + ", elapsed="
                                     + str(_meter["elapsed_s"])
                                     + "s/" + str(_meter["timeout_s"]) + "s")})
@@ -365,9 +375,13 @@ def run_task(config: HarnessConfig, model: ModelClient | None = None) -> dict[st
         "verification_runs": runtime.verification_runs,
         "policy_violations": runtime.policy_violations,
         "tokens": total_tokens,
+        "cache_hit_rate": (round(total_tokens["cached_tokens"]
+                                 / total_tokens["prompt_tokens"], 3)
+                           if total_tokens["prompt_tokens"] else 0.0),
         "elapsed_s": round(time.time() - started, 1),
-        "tier": config.tier,
-        "model": config.model or (config.endpoint()[1] if config.tier in ("l1", "l2") else ""),
+        "tier": config.resolved_tier(),
+        "model": config.model or (config.endpoint()[1]
+                                  if config.resolved_tier() in ("l1", "l2") else ""),
         "harness": "code",
         "harness_version": 1,
         "trace": trace,

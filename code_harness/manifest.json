@@ -1,6 +1,6 @@
 {
   "name": "code",
-  "version": 2,
+  "version": 3,
   "entry": "cli.py",
   "runtime": "python",
   "task_kinds": ["bugfix", "feature", "refactor", "multifile"],
@@ -24,6 +24,7 @@
     "max_tokens_per_call": 1400
   },
   "gates": ["task_id", "test_command", "deliverables"],
+  "options": ["toolset", "allowed_tools", "hooks"],
   "protected_paths": ["test_*.py", "*_test.py", "tests/**"],
   "emit": [
     "status",
@@ -38,6 +39,7 @@
     "edit_failures",
     "verification_runs",
     "tokens",
+    "cache_hit_rate",
     "elapsed_s"
   ]
 }

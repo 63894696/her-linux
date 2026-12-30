@@ -11,6 +11,17 @@ ENDPOINTS = {
 
 DEFAULT_PROTECTED = ["test_*.py", "*_test.py", "tests/**"]
 
+STRONG_SIGNALS = ("refactor", "multi-file", "multifile", "migrate", "rename",
+                  "architecture", "重构", "迁移")
+
+
+def route_tier(prompt: str) -> str:
+    """Pick a model tier for a subtask: harder tasks go to the stronger tier."""
+    text = (prompt or "").lower()
+    if len(text) > 600 or any(signal in text for signal in STRONG_SIGNALS):
+        return "l2"
+    return "l1"
+
 
 def normalize_test_command(command: str) -> str:
     """Quote a leading Windows Python path containing spaces for Git Bash.
@@ -58,6 +69,8 @@ class HarnessConfig:
     max_diff_chars: int = 120_000
     job_dir: str = ""
     toolset: str = "full"
+    allowed_tools: list[str] = field(default_factory=list)
+    hooks: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "HarnessConfig":
@@ -73,9 +86,13 @@ class HarnessConfig:
             values["test_command"] = normalize_test_command(str(values["test_command"]))
         return cls(**values)
 
+    def resolved_tier(self) -> str:
+        return route_tier(self.prompt) if self.tier == "auto" else self.tier
+
     def endpoint(self) -> tuple[str, str, str]:
-        if self.tier in ENDPOINTS:
-            default_url, default_model = ENDPOINTS[self.tier]
+        tier = self.resolved_tier()
+        if tier in ENDPOINTS:
+            default_url, default_model = ENDPOINTS[tier]
         else:
             default_url, default_model = "", ""
         url = (self.base_url or os.getenv("CODE_HARNESS_BASE_URL")
@@ -83,9 +100,9 @@ class HarnessConfig:
         model = (self.model or os.getenv("CODE_HARNESS_MODEL")
                  or default_model)
         key = (self.api_key or os.getenv("CODE_HARNESS_API_KEY")
-               or ("local" if self.tier in ENDPOINTS else ""))
+               or ("local" if tier in ENDPOINTS else ""))
         if not url or not model:
-            raise ValueError("model endpoint is not configured; use tier l1/l2 "
+            raise ValueError("model endpoint is not configured; use tier l1/l2/auto "
                              "or set base_url and model")
         return url, model, key
 
