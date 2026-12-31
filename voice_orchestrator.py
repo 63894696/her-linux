@@ -1909,9 +1909,9 @@ def t_run_tests(cwd: str = "", command: str = "", timeout: int = 180) -> str:
         if os.path.isfile(os.path.join(workdir, "package.json")):
             cmd = "npm test"
         elif os.path.exists(os.path.join(workdir, "tests")) or os.path.exists(os.path.join(workdir, "pytest.ini")) or os.path.exists(os.path.join(workdir, "pyproject.toml")):
-            cmd = "python3 -m pytest -q"
+            cmd = f"{shlex.quote(SYS_PY)} -m pytest -q"
         else:
-            cmd = "python3 -m unittest discover"
+            cmd = f"{shlex.quote(SYS_PY)} -m unittest discover"
     try:
         out = _sp.run(["bash", "-c", cmd], cwd=workdir, capture_output=True,
                       text=True, encoding="utf-8", errors="replace",
@@ -5051,7 +5051,7 @@ def prepare_cua_click(x: int = None, y: int = None, window: str = "",
             lines[0] += f"（{clicks} 次）"
         if cell and shot_window:
             lines.append(f"（相对截图窗口：「{shot_window}」）")
-    if CUA_AUTO["on"] or FULL_ACCESS["on"]:
+    if _cua_auto_active() or FULL_ACCESS["on"]:
         if not CUA_STATE.get("connected"):
             return "电脑操作已撤销"
         try:
@@ -5088,7 +5088,7 @@ def prepare_cua_type(text, window="", element="", replace=False,
     draft = {"kind": "type", "text": text, "window": window,
              "element": element, "replace": bool(replace),
              "maximize": bool(maximize)}
-    if CUA_AUTO["on"] or FULL_ACCESS["on"]:
+    if _cua_auto_active() or FULL_ACCESS["on"]:
         if not CUA_STATE.get("connected"):
             return "电脑操作已撤销"
         try:
@@ -5144,7 +5144,7 @@ def prepare_cua_key(key: str = "", window: str = "", repeat: int = 1,
     action_id = f"cua_{int(time.time() * 1000)}"
     draft = {"kind": "key", "key": key, "window": window,
              "repeat": repeat, "maximize": bool(maximize)}
-    if CUA_AUTO["on"] or FULL_ACCESS["on"]:
+    if _cua_auto_active() or FULL_ACCESS["on"]:
         if not CUA_STATE.get("connected"):
             return "电脑操作已撤销"
         try:
@@ -6336,6 +6336,9 @@ def t_computer_control(action: str) -> str:
     if act in ("disable", "revoke", "off"):
         CUA_STATE["connected"] = False
         CUA_STATE["status"] = "revoked"
+        # 撤销权限必须同时退出全自动：否则「恢复电脑操作」后会静默回到免确认执行
+        if CUA_AUTO.get("on"):
+            set_auto_mode(False)
         cua_activity("撤销电脑操作", "所有电脑工具已停用", status="revoked")
         return "已撤销电脑操作权限"
     if act in ("enable", "on"):
@@ -10228,7 +10231,8 @@ def _drop_mcp_server(sid: str) -> None:
 def _register_mcp_tools(server: dict, tools: list) -> list[str]:
     """把 MCP 工具并进 TOOLS / TOOL_RUNNERS，返回登记后的工具名。"""
     sid = server["id"]
-    taken = {t["function"]["name"] for t in TOOLS}
+    # 重名检测覆盖已注册的执行器（TOOLS 单入口化后不再含 MCP 工具名）
+    taken = ({t["function"]["name"] for t in TOOLS} | set(TOOL_RUNNERS))
     names = []
     for t in tools:
         raw = str(t.get("name") or "").strip()
@@ -11073,6 +11077,130 @@ def t_caldav_agenda(days: int = 7) -> str:
     return text
 
 
+# ---------------------------------------------------------------- 高风险动作复核
+def local_brain_ready(timeout: float = 1.5) -> bool:
+    """离线脑是否在线：断网时本地 llama-server 必须绑在本机回环上。"""
+    root = os.environ.get("OFFLINE_BASE",
+                          "http://127.0.0.1:8082/v1").rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3]
+    try:
+        with urllib.request.urlopen(root + "/health", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _review_endpoint() -> tuple[str, str]:
+    base = os.environ.get("OFFLINE_BASE" if OFFLINE["on"] else "REVIEW_BASE",
+                          "http://127.0.0.1:8082/v1").rstrip("/")
+    model = os.environ.get("OFFLINE_MODEL" if OFFLINE["on"] else "REVIEW_MODEL",
+                           "dr-tulu2-4b")
+    return base, model
+
+
+def _parse_iso(value: str):
+    text = str(value or "").strip().replace("/", "-")
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _llm_cross_check(kind: str, lines: list[str]) -> dict | None:
+    """本地脑第二意见：默认关闭（4B 复核噪声大），ACTION_REVIEW_LLM=1 才启用。"""
+    if os.environ.get("ACTION_REVIEW_LLM", "").lower() not in ("1", "true", "on"):
+        return None
+    if OFFLINE["on"] or not local_brain_ready(timeout=0.8):
+        return None
+    base, model = _review_endpoint()
+    prompt = ("你是操作复核员。下面是助手准备执行的高风险动作，请判断有没有明显问题"
+              "（收件人/主题/时间/对象矛盾、信息缺失、可能误操作）。"
+              "只输出 JSON：{\"ok\":true/false,\"concern\":\"一句话\"}\n动作："
+              + "；".join(str(x)[:120] for x in lines[:6]))
+    body = json.dumps({"model": model,
+                       "messages": [{"role": "user", "content": prompt}],
+                       "max_tokens": 120, "temperature": 0}).encode()
+    req = urllib.request.Request(base + "/chat/completions", data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            content = json.load(r)["choices"][0]["message"].get("content") or ""
+    except Exception:  # noqa: BLE001  复核失败不阻塞主流程
+        return None
+    data = None
+    m = re.search(r"\{.*\}", content, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(0))
+        except ValueError:
+            data = None
+    if not isinstance(data, dict):
+        return None
+    return {"ok": bool(data.get("ok", True)),
+            "concern": str(data.get("concern") or "")[:80]}
+
+
+def review_action(kind: str, lines: list[str], facts: dict | None = None) -> dict:
+    """规则复核 + 在线时的本地脑第二意见；不通过就不执行。"""
+    facts = facts or {}
+    issues: list[str] = []
+    if kind in ("mail_send", "mail_reply"):
+        if kind == "mail_send":
+            to = facts.get("to") or []
+            if not to:
+                issues.append("没有收件人")
+            bad = [x for x in to
+                   if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", str(x))]
+            if bad:
+                issues.append("收件人格式可疑：" + "、".join(bad[:3]))
+        if not str(facts.get("subject") or "").strip():
+            issues.append("主题为空")
+        body = str(facts.get("text") or "").strip()
+        if len(body) < 2:
+            issues.append("正文过短")
+        if "附件" in body:
+            issues.append("正文提到附件，但当前不能发附件")
+    elif kind == "event_create":
+        start = _parse_iso(facts.get("start"))
+        end = _parse_iso(facts.get("end"))
+        if start is None or end is None:
+            issues.append("时间格式看不懂")
+        else:
+            if end <= start:
+                issues.append("结束时间不晚于开始时间")
+            if start < datetime.now() - timedelta(minutes=5):
+                issues.append("开始时间已经过去")
+        if not str(facts.get("title") or "").strip():
+            issues.append("日程标题为空")
+    elif kind == "event_delete":
+        if not (facts.get("href") or facts.get("event_id")):
+            issues.append("没有指定要删除的日程")
+    source = "rules"
+    warning = ""
+    if not issues:
+        llm = _llm_cross_check(kind, lines)
+        if llm is not None:
+            source = "llm"
+            if not llm["ok"]:
+                # 本地脑的第二意见只作提醒，不单独阻断动作
+                warning = llm["concern"] or "复核有疑问"
+    log_event("action_review", action_kind=kind, ok=not issues,
+              issues=issues[:3], warning=warning, source=source)
+    return {"ok": not issues, "issues": issues, "warning": warning,
+            "source": source}
+
+
+def _review_line(review: dict) -> str:
+    if review.get("issues"):
+        return "复核：注意——" + "；".join(review["issues"][:2])
+    if review.get("warning"):
+        return "复核：提醒——" + str(review["warning"])[:60]
+    return "复核：通过"
+
+
 def t_caldav_create(title: str, start: str, end: str,
                     description: str = "", location: str = "") -> str:
     review = review_action("event_create",
@@ -11202,12 +11330,15 @@ try:
                 except Exception:
                     pass
 except Exception:
-    if "t_debate" not in globals():
-        def t_debate(question):
-            return "辩论功能暂不可用"
-    if "run_debate" not in globals():
-        def run_debate(brain, question):
-            return "辩论功能暂不可用"
+    pass
+# 兜底桩：旧 .pyc 不存在/加载失败时也保证符号存在，
+# 否则本文件在其它机器上 import 直接 NameError（TOOL_RUNNERS 引用 t_debate）
+if "t_debate" not in globals():
+    def t_debate(question):
+        return "辩论功能暂不可用"
+if "run_debate" not in globals():
+    def run_debate(brain, question):
+        return "辩论功能暂不可用"
 
 
 TOOL_ARG_ALIASES = {
@@ -11584,7 +11715,11 @@ class Speaker:
             return
         try:
             if self.engine == "edge":
-                self._edge(text)
+                try:
+                    self._edge(text)
+                except Exception as exc:  # edge-tts 缺失/断网时不让助手“哑巴”
+                    print(f"[TTS Edge 失败，回退本地 espeak] {str(exc)[-200:]}")
+                    Speaker("local", self.rate, self.volume)._local(text)
             elif self.engine == "bailian":
                 try:
                     self._bailian(text)
@@ -11593,7 +11728,8 @@ class Speaker:
                     try:
                         Speaker("xiaoxiao", self.rate, self.volume)._edge(text)
                     except Exception:
-                        Speaker("huihui", self.rate, self.volume)._sapi(text)
+                        # SAPI 走 PowerShell，本机 Linux 没有：本地兜底用 espeak
+                        Speaker("local", self.rate, self.volume)._local(text)
             elif self.engine == "fish":
                 self._fish(text)
             elif self.engine == "local":
@@ -13243,7 +13379,21 @@ PRIVATE = {"on": False}
 # 完全访问授权：开启时跳过命令确认卡片，但保留破坏性黑名单和删除备份
 FULL_ACCESS = {"on": False}
 # GUI 全自动模式：开启后 computer_click / computer_type 直接执行，不再弹确认
-CUA_AUTO = {"on": False}
+# ts = 最近一次自动执行时间；闲置超过 CUA_AUTO_IDLE 秒自动失效（防止忘记关闭）
+CUA_AUTO = {"on": False, "ts": 0.0}
+CUA_AUTO_IDLE = 1800  # 30 分钟
+
+
+def _cua_auto_active() -> bool:
+    """全自动是否仍然有效；闲置过期则自动关闭并返回 False。"""
+    if not CUA_AUTO["on"]:
+        return False
+    ts = float(CUA_AUTO.get("ts") or 0.0)
+    if ts and time.time() - ts > CUA_AUTO_IDLE:
+        set_auto_mode(False)
+        return False
+    CUA_AUTO["ts"] = time.time()
+    return True
 # 不留痕模式下允许保留的日志字段（其余字符串/列表/字典统一脱敏）
 PRIVATE_LOG_SAFE = {"event", "ts", "mode", "source", "register", "hotkey",
                     "brain", "voice", "kind", "action_kind", "id", "pid",
@@ -14054,6 +14204,7 @@ def set_auto_mode(on: bool) -> str:
     """GUI 全自动模式：开启后 computer_click/type 直接执行，her 任务敏感命令跳过确认。"""
     on = bool(on)
     CUA_AUTO["on"] = on
+    CUA_AUTO["ts"] = time.time() if on else 0.0
     CUA_STATE["auto"] = on
     with BUS_LOCK:
         BUS["auto"] = on
@@ -14212,15 +14363,18 @@ def _save_access_state() -> None:
 
 
 def restore_access_state() -> None:
-    """启动时恢复全自动/完全访问状态。"""
+    """启动时恢复访问状态。
+
+    信任边界：全自动模式（免确认直接操作 GUI）不跨重启恢复——
+    每次会话都从「有界模式」开始，需要时用户重新说「开启全自动」。
+    """
     data = _load_access_state()
     if data.get("cua_auto"):
-        CUA_AUTO["on"] = True
-        CUA_STATE["auto"] = True
-        with BUS_LOCK:
-            BUS["auto"] = True
-            BUS["auto_mode"] = True
-            BUS["cua_auto"] = True
+        # 只落事件不落状态：让用户知道上次开过全自动，但本会话不再免确认
+        try:
+            log_event("auto_mode", on=False, note="restart_reset")
+        except Exception:  # noqa: BLE001
+            pass
     if data.get("full_access"):
         FULL_ACCESS["on"] = True
         with BUS_LOCK:
@@ -15931,6 +16085,9 @@ def start_ui(port: int, on_talk, token: str = "", on_voice=None,
                 with BUS_LOCK:
                     CUA_STATE["connected"] = False
                     CUA_STATE["status"] = "revoked"
+                # 紧急停止必须同时退出全自动（同 t_computer_control disable 联动）
+                if CUA_AUTO.get("on"):
+                    set_auto_mode(False)
                 cua_activity("撤销电脑操作", "界面上的紧急停止", status="revoked")
                 self._send(200, '{"ok":true}')
             elif path == "/os1/your-computer/enable":

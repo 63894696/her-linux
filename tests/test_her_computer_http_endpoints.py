@@ -108,16 +108,30 @@ def test_auto_mode_http_toggle_and_aliases(monkeypatch, tmp_path):
     status, _ = _get(port, "/os1/autofoo", token)
     assert status == 404
 
-    # 内存清空后从磁盘恢复
+    # 界面紧急停止（revoke）必须联动退出全自动
+    status, body = _post(port, "/os1/your-computer/revoke", token, {})
+    assert status == 200
+    assert vo.CUA_STATE["connected"] is False
+    assert vo.CUA_AUTO["on"] is False
+    assert vo.CUA_STATE["auto"] is False
+    status, body = _get(port, "/os1/auto", token)
+    assert body["auto"] is False
+    # 恢复电脑操作后保持有界模式，不静默回到免确认
+    status, body = _post(port, "/os1/your-computer/enable", token, {})
+    assert status == 200
+    assert vo.CUA_STATE["connected"] is True
+    assert vo.CUA_AUTO["on"] is False
+
+    # 内存清空后从磁盘恢复——信任边界：全自动不跨重启恢复，每次会话从有界模式开始
     vo.CUA_AUTO["on"] = False
     vo.CUA_STATE["auto"] = False
     with vo.BUS_LOCK:
         for key in ("auto", "auto_mode", "cua_auto"):
             vo.BUS[key] = False
     vo.restore_access_state()
-    assert vo.CUA_AUTO["on"] is True
-    assert vo.CUA_STATE["auto"] is True
-    assert vo.BUS["auto"] is True
+    assert vo.CUA_AUTO["on"] is False
+    assert vo.CUA_STATE["auto"] is False
+    assert vo.BUS["auto"] is False
 
     # POST 别名字段关闭
     status, body = _post(port, "/os1/cua_auto", token, {"auto": False})

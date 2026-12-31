@@ -111,4 +111,3 @@ class SashMemoryCompressor:
 
 SashMemory = SashMemoryCompressor
 __all__ = ["compress", "sash_compress", "SashMemory", "SashMemoryCompressor"]
-EOF
