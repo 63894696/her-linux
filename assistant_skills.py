@@ -2,14 +2,27 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 SKILLS_DIR = Path.home() / ".local" / "share" / "assistant" / "skills"
 CANDIDATES_DIR = SKILLS_DIR / "candidates"
 INDEX_FILE = SKILLS_DIR / "index.json"
+
+# Awesome GPT-6.3 Astra 案例库（创作参考数据，落在 runs/ 下、不进版本库）
+ASTRA_CASES_URL = ("https://raw.githubusercontent.com/flowith-ai/"
+                   "awesome-gpt-6.3-astra/main/data/cases.jsonl")
+ASTRA_CASES_FILE = Path(os.environ.get("HER_ASTRA_CASES") or (
+    Path(__file__).resolve().parent / "runs" / "voice" / "astra_cases.jsonl"))
+ASTRA_CATEGORIES = ("av", "compare", "3d", "games", "ui", "agents", "visuals",
+                    "official", "engineering", "dataviz", "education", "more")
+ASTRA_STACKS = ("threejs", "blender", "gpu", "engines", "native", "python",
+                "code-video", "web", "media-ai", "codex")
+ASTRA_SHARES = ("recipe", "code", "demo", "prompt", "notes")
 
 
 def _ensure_dir() -> Path:
@@ -359,25 +372,159 @@ def find_skills(goal: str, limit: int = 3) -> list[dict[str, Any]]:
 
 def skill_hint(goal: str, limit: int = 3) -> str:
     chosen = find_skills(goal, limit)
-    if not chosen:
-        return ""
-    for skill in chosen:
+    lines: list[str] = []
+    if chosen:
+        for skill in chosen:
+            try:
+                skill["usage"] = int(skill.get("usage", 0)) + 1
+                skill["last_used"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                _write_card(skill)
+            except OSError:
+                pass
+        rebuild_index()
+        lines.append("可复用技能卡：")
+        for skill in chosen:
+            lines.append("- " + str(skill.get("scenario", ""))[:120])
+            steps = skill.get("steps") or []
+            if isinstance(steps, list) and steps:
+                lines.append("  步骤：" + " -> ".join(str(s)[:80] for s in steps[:5]))
+            pitfalls = skill.get("pitfalls")
+            if pitfalls:
+                lines.append("  踩坑：" + str(pitfalls)[:160])
+    astra = astra_case_hint(goal, limit=3)
+    if astra:
+        lines.append(astra)
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Awesome GPT-6.3 Astra 案例检索（创作参考，数据来自 data/cases.jsonl）
+# ---------------------------------------------------------------------------
+
+def _astra_bilingual(val: Any) -> str:
+    """把 {en, zh} 或字符串列表/字符串压成可检索文本。"""
+    if isinstance(val, dict):
+        return " ".join(str(val.get(k) or "") for k in ("en", "zh", "evidence"))
+    if isinstance(val, list):
+        return " ".join(_astra_bilingual(x) for x in val)
+    return str(val or "")
+
+
+def _astra_case_text(case: dict[str, Any]) -> str:
+    keys = ("title", "what", "authorSays", "prompt", "note")
+    parts = [_astra_bilingual(case.get(k)) for k in keys]
+    parts.append(" ".join(str(x) for x in (case.get("tools") or [])))
+    parts.append(" ".join(str(x) for x in (case.get("stack") or [])))
+    parts.append(str(case.get("category") or ""))
+    return " ".join(parts).lower()
+
+
+def _astra_query_terms(query: str) -> list[str]:
+    """中英文混合：英文按词、中文按 2-gram，避免中文无空格切不出来。"""
+    q = str(query or "").lower()
+    out: list[str] = []
+    for w in re.findall(r"[a-z0-9_]+", q):
+        if len(w) > 2 and w not in out:
+            out.append(w)
+    zh = "".join(re.findall(r"[\u4e00-\u9fff]+", q))
+    for i in range(len(zh) - 1):
+        gram = zh[i:i + 2]
+        if gram not in out:
+            out.append(gram)
+    return out[:24]
+
+
+def load_astra_cases(path: str | Path | None = None,
+                     refresh: bool = False) -> list[dict[str, Any]]:
+    """读本地 cases.jsonl；refresh=True 时先在线拉最新。失败静默降级为空表。"""
+    target = Path(path) if path is not None else ASTRA_CASES_FILE
+    if refresh:
         try:
-            skill["usage"] = int(skill.get("usage", 0)) + 1
-            skill["last_used"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            _write_card(skill)
-        except OSError:
+            req = urllib.request.Request(
+                ASTRA_CASES_URL, headers={"User-Agent": "lingxi-voice/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = r.read().decode("utf-8", "replace")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(data, encoding="utf-8")
+        except (OSError, ValueError):
             pass
-    rebuild_index()
-    lines = ["可复用技能卡："]
-    for skill in chosen:
-        lines.append("- " + str(skill.get("scenario", ""))[:120])
-        steps = skill.get("steps") or []
-        if isinstance(steps, list) and steps:
-            lines.append("  步骤：" + " -> ".join(str(s)[:80] for s in steps[:5]))
-        pitfalls = skill.get("pitfalls")
-        if pitfalls:
-            lines.append("  踩坑：" + str(pitfalls)[:160])
+    try:
+        out: list[dict[str, Any]] = []
+        with target.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("id"):
+                    out.append(obj)
+        return out
+    except OSError:
+        return []
+
+
+def search_astra_cases(query: str = "", category: str = "", stack: str = "",
+                       shares: str = "", limit: int = 5,
+                       path: str | Path | None = None) -> list[dict[str, Any]]:
+    """按关键词与 category/stack/shares 过滤，保留热度顺序（rank 升序）。"""
+    cases = load_astra_cases(path)
+    cat = str(category or "").strip().lower()
+    stk = str(stack or "").strip().lower()
+    shr = str(shares or "").strip().lower()
+    if cat:
+        cases = [c for c in cases if str(c.get("category") or "").lower() == cat]
+    if stk:
+        cases = [c for c in cases if stk in [str(s).lower() for s in (c.get("stack") or [])]]
+    if shr:
+        cases = [c for c in cases if shr in [str(s).lower() for s in (c.get("shares") or [])]]
+    terms = _astra_query_terms(query)
+    scored: list[tuple[int, int, dict[str, Any]]] = []
+    for c in cases:
+        text = _astra_case_text(c)
+        score = sum(2 for t in terms if t in text)
+        if score or not terms:
+            scored.append((score, int(c.get("rank") or 99999), c))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [c for _, _, c in scored[:max(0, int(limit or 5))]]
+
+
+def astra_case_hint(goal: str, limit: int = 3,
+                    path: str | Path | None = None) -> str:
+    """给 agent 的创作参考提示：署名作者、原帖链接、标注「作者说」。"""
+    cases = search_astra_cases(goal, limit=limit, path=path)
+    if not cases:
+        return ""
+    lines = ["GPT-6.3 Astra 创作参考（社区案例，非本项目成果）："]
+    for c in cases:
+        title = _astra_bilingual(c.get("title"))[:100]
+        author = str((c.get("author") or {}).get("handle") or "")
+        post = str(c.get("post") or "")
+        views = c.get("views")
+        stats = str(c.get("statsAt") or "")[:10]
+        what = _astra_bilingual(c.get("what"))
+        says = c.get("authorSays") or []
+        recipe = c.get("recipe")
+        head = f"- {title}（{author}）"
+        meta = []
+        if views:
+            meta.append(f"浏览 {views}" + (f" · {stats}" if stats else ""))
+        if c.get("shares"):
+            meta.append("可复用：" + "/".join(str(s) for s in c["shares"]))
+        if meta:
+            head += " [" + "，".join(meta) + "]"
+        lines.append(head)
+        if post:
+            lines.append("  原帖：" + post)
+        if what:
+            lines.append("  简介：" + what[:160])
+        if says:
+            first = _astra_bilingual(says[0])[:140]
+            lines.append("  作者说：" + first)
+        if recipe:
+            lines.append("  复刻配方：" + str(recipe))
     return "\n".join(lines)
 
 

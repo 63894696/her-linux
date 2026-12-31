@@ -7162,6 +7162,21 @@ def _her_screen_changed(before, after, threshold=None) -> bool | None:
     return (hit * 100.0 / max(1, len(fp_a))) >= limit
 
 
+def _her_screen_change_ratio(before, after) -> float | None:
+    """变化像素占比 0~1（缩略图指纹）；任一无效返回 None。"""
+    if not before or not after:
+        return None
+    kind_a, fp_a = before
+    kind_b, fp_b = after
+    if kind_a != "thumb" or kind_b != "thumb" or not fp_a or not fp_b:
+        return None
+    if len(fp_a) != len(fp_b):
+        return None
+    delta = _HER_SCREEN_PIXEL_DELTA
+    hit = sum(1 for a, b in zip(fp_a, fp_b) if abs(a - b) > delta)
+    return hit * 1.0 / max(1, len(fp_a))
+
+
 def t_her_computer_rollback(action=None, details=None) -> str:
     if not _her_permission_allowed("act"):
         return "FAIL 权限不足：缺少 act 范围"
@@ -7195,7 +7210,11 @@ def t_her_computer_rollback(action=None, details=None) -> str:
 
 
 def _her_desktop_vision_call(prompt: str, image_path: str) -> str:
-    """用视觉模型看远端桌面截图；失败返回空字符串。"""
+    """用视觉模型看远端桌面截图；失败返回空字符串。
+
+    本帧相对上帧的变化占比从 `_HER_TASK_LOCAL.change_ratio` 读取，用于自适应
+    压缩上送图片体积（降本）；由 HER_CUA_DELTA_BUDGET=0 可关闭，回退固定 190KB。
+    """
     base = (os.environ.get("AIHUBMIX_BASE_URL") or "").strip()
     key = (os.environ.get("AIHUBMIX_API_KEY") or "").strip()
     if not base or not key or not os.path.isfile(image_path):
@@ -7203,9 +7222,18 @@ def _her_desktop_vision_call(prompt: str, image_path: str) -> str:
     model = (os.environ.get("HER_DESKTOP_VLM_MODEL")
              or "qwen3-vl-plus").strip() or "qwen3-vl-plus"
     try:
+        delta_on = os.environ.get("HER_CUA_DELTA_BUDGET", "1") != "0"
+        budget = 190 * 1024
+        if delta_on:
+            try:
+                from cua_delta import vision_jpeg_budget
+                budget = vision_jpeg_budget(
+                    getattr(_HER_TASK_LOCAL, "change_ratio", None), full=budget)
+            except Exception:  # noqa: BLE001
+                budget = 190 * 1024
         with open(image_path, "rb") as fh:
             raw = fh.read()
-        jpg = _jpeg_under(raw, 190 * 1024)
+        jpg = _jpeg_under(raw, budget)
         b64 = base64.b64encode(jpg).decode()
         return _cloud_vision_call(base, key, model, prompt, b64,
                                   "image/jpeg", timeout=90)
@@ -8322,6 +8350,25 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
         pass
     prefs_text = _her_memory_preferences_text()
     nudge_text = _her_memory_nudge(goal)
+    # UIA 优先：指定窗口时枚举一次可点控件摘要，注入 prompt 让模型按控件名落点，
+    # 减少「看图点不准→再截图」的多余 VLM 往返；不指定则零额外开销。
+    uia_context = ""
+    uia_win = (os.environ.get("HER_CUA_UIA_WINDOW") or "").strip()
+    if uia_win and os.environ.get("HER_CUA_UIA_HINT", "1") != "0":
+        try:
+            from cua_delta import uia_brief
+            if os.name == "nt" and WC is not None:
+                _hwnd, _actual = WC._find_window(uia_win)
+                _items = WC._elements(_actual, "", limit=30) if _hwnd else []
+            else:
+                _hwnd, _actual = _find_window(uia_win)
+                _items = _elements(_actual, "", limit=30) if _hwnd else []
+            _brief = uia_brief(_items, limit=15)
+            if _brief:
+                uia_context = ("当前窗口「" + str(_actual) + "」可点控件"
+                               "（优先用控件名操作，少靠猜坐标）：\n" + _brief)
+        except Exception:  # noqa: BLE001
+            uia_context = ""
     skill_text = ""
     try:
         from assistant_skills import skill_hint as _assistant_skill_hint
@@ -8515,6 +8562,7 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
             (f"{prefs_text}\n" if prefs_text else "") +
             (f"{nudge_text}\n" if nudge_text else "") +
             (f"{skill_text}\n" if skill_text else "") +
+            (f"{uia_context}\n" if uia_context else "") +
             "只输出一个 JSON 对象，不要解释，不要 markdown：\n"
             '{"observation":"当前屏幕观察与上一步校验",'
             '"plan":"下一步计划",'
@@ -8529,6 +8577,8 @@ def _her_task_loop(goal: str, max_steps: int, timing: "_HerTaskTiming",
             "需要打开网页时用 browser/fetch；需要用户完成登录或 2FA 时用 handoff；"
             "需要指出位置时用 point；确认目标完成时 action=done，并填写 summary。")
             t_vision = _her_task_clock()
+            _HER_TASK_LOCAL.change_ratio = _her_screen_change_ratio(
+                last_planned_fp, frame_fp)
             raw = _her_desktop_vision_call(prompt, view_path)
             timing.log("vision", t_vision, step=step, action="plan",
                        outcome="ok" if raw else "empty",
@@ -10412,10 +10462,13 @@ def _mcp_parse_body(raw: str, msg_id) -> dict | None:
 
 
 def _mcp_http_post(url: str, payload: dict, session_id: str | None,
-                   timeout: float) -> tuple[dict | None, str | None]:
+                   timeout: float,
+                   extra_headers: dict | None = None) -> tuple[dict | None, str | None]:
     headers = {"Content-Type": "application/json",
                "Accept": "application/json, text/event-stream",
                "User-Agent": "lingxi-voice/1.0"}
+    if extra_headers:
+        headers.update({str(k): str(v) for k, v in extra_headers.items()})
     if session_id:
         headers["Mcp-Session-Id"] = session_id
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
@@ -10427,11 +10480,13 @@ def _mcp_http_post(url: str, payload: dict, session_id: str | None,
 
 
 def _mcp_http_exchange(url: str, method: str, params: dict | None = None,
-                       timeout: float = 120) -> dict:
+                       timeout: float = 120,
+                       extra_headers: dict | None = None) -> dict:
     """对流式 HTTP MCP：initialize → initialized 通知 → 一条请求。"""
     obj, sid = _mcp_http_post(url, {"jsonrpc": "2.0", "id": 1,
                                    "method": "initialize",
-                                   "params": _mcp_init_params()}, None, timeout)
+                                   "params": _mcp_init_params()}, None, timeout,
+                              extra_headers)
     if obj is None:
         raise RuntimeError("MCP 没有回应 initialize")
     if obj.get("error"):
@@ -10439,11 +10494,13 @@ def _mcp_http_exchange(url: str, method: str, params: dict | None = None,
                            + json.dumps(obj["error"], ensure_ascii=False)[:120])
     try:
         _mcp_http_post(url, {"jsonrpc": "2.0",
-                             "method": "notifications/initialized"}, sid, timeout)
+                             "method": "notifications/initialized"}, sid, timeout,
+                       extra_headers)
     except urllib.error.HTTPError:
         pass
     obj, _ = _mcp_http_post(url, {"jsonrpc": "2.0", "id": 2, "method": method,
-                                 "params": params or {}}, sid, timeout)
+                                 "params": params or {}}, sid, timeout,
+                            extra_headers)
     if obj is None:
         raise RuntimeError("MCP 没有返回结果")
     return obj
@@ -10453,7 +10510,8 @@ def _mcp_exchange(server: dict, method: str, params: dict | None = None,
                   timeout: float = 120) -> dict:
     """按登记的方式（http / stdio）发一条 MCP 请求。"""
     if server.get("kind") == "http":
-        return _mcp_http_exchange(server["target"], method, params, timeout)
+        return _mcp_http_exchange(server["target"], method, params, timeout,
+                                  server.get("headers"))
     argv = server.get("argv")
     if not argv:
         raise RuntimeError("这个 MCP 没有启动命令")
