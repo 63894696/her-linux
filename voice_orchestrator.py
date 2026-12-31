@@ -12732,12 +12732,17 @@ def service_status() -> int:
 
 
 def find_chat_pids() -> list[int]:
-    """列出所有后台对话进程（可能因旧版本残留多个）。"""
+    """列出所有后台对话进程（可能因旧版本残留多个）。
+
+    必须排除自身 pid：前台 `--chat start --ptt ...` 进程的命令行同样命中
+    voice_orchestrator + --ptt 判据，否则 chat_start 会把发起调用的自己
+    误判为已在运行的后台对话而拒绝启动（WMI 与 pgrep 分支同理）。
+    """
     import sys as _sys
+    me = os.getpid()
     if _sys.platform == "win32":
         ps = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
-              "Where-Object { $_.CommandLine -match 'voice_orchestrator' -and "
-              "$_.CommandLine -match '--ptt' } | "
+              "Where-Object { $_.CommandLine -match 'voice_orchestrator\\.py\"?\\s+--ptt' } | "
               "Select-Object -ExpandProperty ProcessId")
         encoded = base64.b64encode(ps.encode("utf-16-le")).decode()
         try:
@@ -12745,14 +12750,15 @@ def find_chat_pids() -> list[int]:
                                  capture_output=True, text=True, encoding="utf-8",
                                  errors="replace", timeout=30)
             return [int(line.strip()) for line in (out.stdout or "").splitlines()
-                    if line.strip().isdigit()]
+                    if line.strip().isdigit() and int(line.strip()) != me]
         except Exception:  # noqa: BLE001
             return []
     # Linux: pgrep
     try:
-        out = subprocess.run(["pgrep", "-f", "voice_orchestrator.*--ptt"],
+        out = subprocess.run(["pgrep", "-f", r"voice_orchestrator\.py\s+--ptt"],
                              capture_output=True, text=True, timeout=10)
-        return [int(x) for x in (out.stdout or "").split() if x.isdigit()]
+        return [int(x) for x in (out.stdout or "").split()
+                if x.isdigit() and int(x) != me]
     except Exception:  # noqa: BLE001
         return []
 
@@ -17485,7 +17491,9 @@ def main() -> int:
         if _xa:
             os.environ["XAUTHORITY"] = _xa
 
-    if a.ptt:
+    if a.ptt and not a.chat:
+        # --chat start/status/stop 的瞬态进程同样带 --ptt，但它不是后台对话本体；
+        # 若在此覆写 chat.pid，chat_start 会把自己误判为"已在运行"而永远拒绝启动。
         write_pid(CHAT_PID_FILE, os.getpid())
 
     if a.list_voices:
