@@ -71,6 +71,10 @@ try:
     import baidu_chat
 except ImportError:  # 作为包导入时
     from . import baidu_chat  # type: ignore
+try:  # Windows 本地 CUA 原语；非 Windows 平台 import 失败，WC 为 None
+    import win_cua as WC
+except ImportError:
+    WC = None
 
 ASR_BASE = "http://127.0.0.1:8731"
 AUTH_FILE = os.path.join(os.path.expanduser("~"), ".voice_input", "auth_token")
@@ -82,7 +86,10 @@ L2_BASE = "http://127.0.0.1:8085/v1"
 L2_MODEL = "minicpm5"
 
 SYS_PY = os.environ.get("HER_SYS_PY") or sys.executable or "python3"
-ASR_SRC = os.environ.get("HER_ASR_SRC") or os.path.join(AGENT_ROOT, "voice_input")
+# Windows：灵犀源码区（src layout，只读使用）；Linux：仓库内 voice_input
+ASR_SRC = os.environ.get("HER_ASR_SRC") or (
+    r"C:\Users\Administrator\voice_input\src" if os.name == "nt"
+    else os.path.join(AGENT_ROOT, "voice_input"))
 RUN_DIR = os.path.join(HERE, "runs", "voice")
 _MODE_STATE_FILE = None
 MODE_STATE_FILE = None
@@ -326,11 +333,28 @@ SYSTEM_PLAIN = """你是一个语音对话助手。用中文口语化回答，�
 用户问你能做什么时，直接说只能陪聊、答疑和出主意。
 不要声称自己有哪些工具，也不要说“已准备”“已确认”这类要执行动作的话。"""
 
+# Windows 运行时覆盖平台文案（Linux 原文保持 SF01 版不动）
+if sys.platform == "win32":
+    SYSTEM = SYSTEM.replace(
+        "当前运行在本机 Linux（用户主目录为 ~）。",
+        "当前运行在本机 Windows（PowerShell 环境，用户主目录为 %USERPROFILE%）。"
+    ).replace(
+        "2. run_command 在 Linux 的 bash 里执行一条命令（如 ls、uname、df、python、node）,"
+        "禁止使用 Windows 命令（powershell、dir、where、C:/ 路径）;",
+        "2. run_command 在 Windows PowerShell 里执行一条命令"
+        "（如 Get-ChildItem、Get-Process、python、node、npm;"
+        "ls/dir/cat 等常用命令在 PowerShell 里也有同名或别名）,"
+        "不要用 bash 专有语法（uname、grep 管道等用 PowerShell 等价命令）;"
+    ).replace(
+        "问服务器/VPS/远程主机时用它,问这台 Linux 本机时才用 run_command。",
+        "问服务器/VPS/远程主机时用它,问这台 Windows 本机时才用 run_command。",
+    )
+
 TOOLS = [{
     "type": "function",
     "function": {
         "name": "search_files",
-        "description": ("在本机 Linux 用户主目录按文件名/扩展名搜索,返回路径列表。"
+        "description": ("在本机用户主目录按文件名/扩展名搜索,返回路径列表。"
                         "按扩展名找文件用 ext:mp4 这种语法;也可直接传关键词"),
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string",
@@ -353,7 +377,14 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "run_command",
-        "description": "在 Linux 的 bash 里执行一条命令并返回输出(可查询本机信息,也可运行 git/python/node 等本机命令行工具;不要用 powershell/dir/where 等 Windows 命令;禁止删除、格式化、关机等破坏性操作)",
+        "description": ("在 Windows PowerShell 里执行一条命令并返回输出"
+                        "(可查询本机信息,也可运行 git/python/node 等本机命令行工具;"
+                        "禁止删除、格式化、关机等破坏性操作)"
+                        if sys.platform == "win32" else
+                        "在 Linux 的 bash 里执行一条命令并返回输出"
+                        "(可查询本机信息,也可运行 git/python/node 等本机命令行工具;"
+                        "不要用 powershell/dir/where 等 Windows 命令;"
+                        "禁止删除、格式化、关机等破坏性操作)"),
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string"}}, "required": ["command"]},
     },
@@ -801,7 +832,11 @@ TOOLS = [{
     "type": "function",
     "function": {
         "name": "start_process",
-        "description": "在后台启动一个 bash 命令，返回进程 ID；结束时会在对话里追加告知。",
+        "description": ("在后台启动一个命令（Windows PowerShell），返回进程 ID；"
+                        "结束时会在对话里追加告知。"
+                        if sys.platform == "win32" else
+                        "在后台启动一个 bash 命令，返回进程 ID；"
+                        "结束时会在对话里追加告知。"),
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string"},
             "cwd": {"type": "string"},
@@ -1909,11 +1944,16 @@ def t_run_tests(cwd: str = "", command: str = "", timeout: int = 180) -> str:
         if os.path.isfile(os.path.join(workdir, "package.json")):
             cmd = "npm test"
         elif os.path.exists(os.path.join(workdir, "tests")) or os.path.exists(os.path.join(workdir, "pytest.ini")) or os.path.exists(os.path.join(workdir, "pyproject.toml")):
-            cmd = f"{shlex.quote(SYS_PY)} -m pytest -q"
+            cmd = (f'& "{sys.executable}" -m pytest -q' if os.name == "nt"
+                   else "python3 -m pytest -q")
         else:
-            cmd = f"{shlex.quote(SYS_PY)} -m unittest discover"
+            cmd = (f'& "{sys.executable}" -m unittest discover'
+                   if os.name == "nt" else "python3 -m unittest discover")
+    argv = (["powershell", "-NoProfile", "-Command",
+             ("& " + cmd if cmd.lstrip().startswith('"') else cmd)]
+            if os.name == "nt" else ["bash", "-c", cmd])
     try:
-        out = _sp.run(["bash", "-c", cmd], cwd=workdir, capture_output=True,
+        out = _sp.run(argv, cwd=workdir, capture_output=True,
                       text=True, encoding="utf-8", errors="replace",
                       timeout=max(10, min(int(timeout or 180), 600)))
     except _sp.TimeoutExpired:
@@ -2852,12 +2892,20 @@ def _her_sash_compress_enabled() -> bool:
 
 _HER_SASH_COMPRESS = {"on": False}
 
-try:
-    from sash_memory import compress as _sash_compress_impl
-except Exception:  # noqa: BLE001
-    def _sash_compress_impl(messages, **kwargs):
-        return [dict(m) if isinstance(m, dict) else {"role": "user", "content": str(m)}
-                for m in (messages or [])]
+try:  # 优先包内导入；脚本直跑时按文件加载，避免被 AGENT_ROOT 同名实验模块遮蔽
+    from .sash_memory import compress as _sash_compress_impl
+except ImportError:
+    try:
+        import importlib.util as _ilu  # noqa: PLC0415
+        _spec = _ilu.spec_from_file_location(
+            "trae_sash_memory", os.path.join(HERE, "sash_memory.py"))
+        _sash_mod = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_sash_mod)
+        _sash_compress_impl = _sash_mod.compress
+    except Exception:  # noqa: BLE001
+        def _sash_compress_impl(messages, **kwargs):
+            return [dict(m) if isinstance(m, dict) else {"role": "user", "content": str(m)}
+                    for m in (messages or [])]
 
 
 def _her_sash_compress(messages, **kwargs):
@@ -3792,7 +3840,9 @@ def _bg_reject(command: str) -> str | None:
     banned = ("rm -rf", "mkfs", "dd if=", "shutdown", "reboot", ":(){")
     if any(b in low for b in banned):
         return "拒绝执行：命令包含危险操作"
-    if low.startswith(("powershell", "cmd ", "where ", "dir ", "get-childitem")):
+    if (os.name != "nt"
+            and low.startswith(("powershell", "cmd ", "where ", "dir ",
+                                "get-childitem"))):
         return "本机是 Linux，请用 bash 命令"
     return None
 
@@ -3837,7 +3887,10 @@ def t_start_process(command: str, cwd: str = "", timeout_seconds: int = 0, idle_
             except Exception as exc:  # noqa: BLE001
                 return f"env JSON 无效：{type(exc).__name__}: {str(exc)[:120]}"
         proc = subprocess.Popen(
-            ["bash", "-c", command],
+            (["powershell", "-NoProfile", "-Command",
+              # 引号开头的命令（带空格的 exe 路径）需要 & call operator 才是调用而非表达式
+              ("& " + command if command.lstrip().startswith('"') else command)]
+             if os.name == "nt" else ["bash", "-c", command]),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1,
             cwd=_cwd,
@@ -4072,7 +4125,9 @@ def t_stop_process(process_id: str) -> str:
             if os.name != "nt":
                 os.killpg(proc.pid, __import__("signal").SIGTERM)
             else:
-                proc.terminate()
+                # taskkill /T：杀整棵进程树（否则只杀 powershell 壳，命令子进程泄漏）
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               capture_output=True, timeout=10)
             proc.wait(timeout=5)
         except Exception:  # noqa: BLE001
             try:
@@ -4213,7 +4268,9 @@ def t_preview_file(path: str, port: int = 0) -> str:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
     port = int(port)
-    cmd = f"python3 -m http.server {port} --bind 127.0.0.1"
+    cmd = (f'& "{sys.executable}" -m http.server {port} --bind 127.0.0.1'
+           if os.name == "nt"
+           else f"python3 -m http.server {port} --bind 127.0.0.1")
     out = t_start_process(cmd, cwd=directory)
     if "已启动" not in out:
         return out
@@ -4347,8 +4404,46 @@ def t_apply_patch(patch_text: str, cwd: str = "", dry_run: bool = False) -> str:
     strip = "1" if any(l.startswith(("--- a/", "+++ b/")) for l in pt.splitlines()) else "0"
     fd, tmp = _tf.mkstemp(prefix="her-patch-", suffix=".diff")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # newline="\n"：补丁文本保持 LF（Windows text 模式默认会写 CRLF，git/patch 都要求 LF）
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(pt + "\n")
+        # Windows 没有 GNU patch：用 git apply 等价实现（cwd=workdir 对齐 --directory 语义）
+        if os.name == "nt":
+            git = shutil.which("git")
+            if not git:
+                return "本机没有 patch/git，无法应用补丁"
+            base = [git, "apply", f"-p{strip}", "--ignore-whitespace",
+                    "--whitespace=nowarn"]
+            def _read(proc):
+                return ((proc.stdout or "") + (proc.stderr or "")).strip()
+            dry = subprocess.run(base + ["--check", tmp], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=60,
+                                  cwd=real_workdir)
+            dry_out = _read(dry)
+            if dry.returncode != 0:
+                return f"预检查失败：\n{dry_out[-8000:] or '(无输出)'}"
+            if dry_run:
+                return f"预检查通过：\n{dry_out[-8000:] or '(无输出)'}"
+            real = subprocess.run(base + [tmp], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=60,
+                                  cwd=real_workdir)
+            out = _read(real)
+            if real.returncode != 0:
+                return f"应用失败：\n{out[-8000:] or '(无输出)'}"
+            # 与 GNU patch 对齐的成功文案（git apply 本身无输出）
+            files = []
+            for line in pt.splitlines():
+                s = line.strip()
+                if s.startswith("+++ "):
+                    f = s[4:].split("\t")[0].strip().strip('"')
+                    if f and f != "/dev/null":
+                        if strip == "1" and (f.startswith("b/") or f.startswith("a/")):
+                            f = f[2:]
+                        if f not in files:
+                            files.append(f)
+            if files:
+                return "\n".join(f"patching file {f}" for f in files)
+            return "patch 已应用"
         base = ["patch", f"-p{strip}", "--batch", "--directory", workdir, "--input", tmp]
         dry_cmd = base + ["--dry-run"]
         dry = subprocess.run(dry_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
@@ -4749,6 +4844,26 @@ def _take_screenshot_core(grid: bool = False, window: str = "",
     window = str(window or "").strip()
     if window and maximize:
         _maximize_window(window)
+    win_actual = ""
+    win_rect = None
+    if window and os.name == "nt" and WC is not None:
+        hwnd, win_actual = WC._find_window(window)
+        if not hwnd:
+            try:
+                wins = WC.list_windows()
+            except Exception:
+                wins = []
+            names = "、".join(str(w.get("title", "")) for w in wins[:8])
+            return f"没找到窗口：{window}。当前可见窗口：{names or '无'}"
+        try:
+            WC._focus_window(win_actual)
+        except Exception:
+            pass
+        time.sleep(0.25)
+        try:
+            win_rect = WC.window_rect(win_actual)
+        except Exception:
+            win_rect = None
     os.makedirs(CUA_DIR, exist_ok=True)
     stamp = int(time.time() * 1000)
     path = os.path.join(CUA_DIR, f"screen_{stamp}.png")
@@ -4793,6 +4908,27 @@ def _take_screenshot_core(grid: bool = False, window: str = "",
             return f"截屏失败：{(out.stderr or out.stdout or '')[-200:]}"
     meta = {"origin_x": 0, "origin_y": 0, "window": "", "wid": ""}
     note_lines = []
+    if window and os.name == "nt" and win_actual and win_rect:
+        gx, gy, gw, gh = win_rect
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                box = (max(0, gx), max(0, gy),
+                       min(im.width, gx + gw), min(im.height, gy + gh))
+                if box[2] <= box[0] or box[3] <= box[1]:
+                    return f"已保存全屏截图：{path}（窗口在屏幕外，无法裁剪）"
+                crop = im.crop(box)
+                crop_path = os.path.join(CUA_DIR, f"screen_{stamp}_win.png")
+                crop.save(crop_path)
+            path = crop_path
+            meta = {"origin_x": box[0], "origin_y": box[1],
+                    "window": win_actual, "wid": ""}
+            note_lines.append(f"目标窗口：「{win_actual}」")
+            note_lines.append(
+                f"窗口左上角屏幕坐标：({box[0]}, {box[1]})，"
+                f"大小 {box[2] - box[0]}x{box[3] - box[1]}")
+        except Exception as exc:  # noqa: BLE001
+            return f"已保存全屏截图：{path}（裁剪窗口失败：{str(exc)[:80]}）"
     if window and os.name != "nt":
         wid, actual = _find_window(window)
         if not wid:
@@ -4833,7 +4969,7 @@ def _take_screenshot_core(grid: bool = False, window: str = "",
         except Exception as exc:  # noqa: BLE001
             return f"已保存全屏截图：{path}（裁剪窗口失败：{str(exc)[:80]}）"
     # 窗口截图用 25px 细网格，细长控件也能点准；全屏保持 100px
-    grid_step = 25 if (window and os.name != "nt") else GRID_SIZE
+    grid_step = 25 if meta.get("window") else GRID_SIZE
     try:
         from PIL import Image
         with Image.open(path) as _im:
@@ -5314,6 +5450,114 @@ def _xdotool_type_text(xdotool: str, text: str, env: dict) -> None:
         _type_stdin(buf)
 
 
+def _execute_cua_draft_win(d: dict) -> str:
+    """Windows 上执行已确认的电脑操作（win_cua 的 UIA/Win32 原语）。"""
+    if WC is None:
+        raise RuntimeError("Windows 电脑操作模块未加载（win_cua）")
+    kind = str(d.get("kind") or "").strip()
+    window = str(d.get("window") or "").strip()
+    actual = ""
+    already_focused = False
+    if window:
+        hwnd, actual = WC._find_window(window)
+        if not hwnd:
+            try:
+                wins = WC.list_windows()
+            except Exception:
+                wins = []
+            names = "、".join(str(w.get("title", "")) for w in wins[:8])
+            raise RuntimeError(
+                f"没找到窗口：{window}。当前可见窗口：{names or '无'}")
+        if d.get("maximize"):
+            WC.maximize_window(window)
+        WC._focus_window(actual)
+        time.sleep(0.15)
+        already_focused = True
+    if kind == "click":
+        element = str(d.get("element") or "").strip()
+        try:
+            clicks = max(1, min(int(d.get("clicks") or 1), 3))
+        except (TypeError, ValueError):
+            clicks = 1
+        if element:
+            if not window:
+                raise RuntimeError("按控件名点击需要指定目标窗口")
+            target = WC._click_control(actual, element,
+                                       already_focused=already_focused)
+            label = f"已点击控件「{target}」"
+            if clicks > 1:
+                label += f" x{clicks}"
+            cua_activity("点击", element)
+            return label + (f"（{actual}）" if actual else "") \
+                + _post_action_snapshot(window)
+        x, y = d.get("x"), d.get("y")
+        if x is None or y is None:
+            raise ValueError("缺少点击坐标")
+        xi, yi = int(x), int(y)
+        if d.get("relative"):
+            ox, oy = int(d.get("origin_x") or 0), int(d.get("origin_y") or 0)
+            if "origin_x" not in d and "origin_y" not in d and window:
+                rect = WC.window_rect(window)
+                if rect:
+                    ox, oy = rect[0], rect[1]
+            xi += ox
+            yi += oy
+        for _ in range(clicks):
+            WC._screen_click(xi, yi)
+            if clicks > 1:
+                time.sleep(0.08)
+        cua_activity("点击", f"({xi}, {yi}) x{clicks}")
+        if d.get("cell"):
+            msg = f"已点击格子 {d.get('cell')}，实际屏幕坐标 ({xi}, {yi})"
+        elif d.get("relative") and window:
+            msg = (f"已点击窗口「{actual or window}」内坐标 "
+                   f"({int(x)}, {int(y)})，实际屏幕坐标 ({xi}, {yi})")
+        else:
+            msg = f"已点击 ({xi}, {yi})"
+        if clicks > 1:
+            msg += f" x{clicks}"
+        return msg + _post_action_snapshot(window)
+    if kind == "type":
+        text = str(d.get("text") or "")
+        if not text:
+            raise ValueError("输入内容为空")
+        if len(text) > 2000:
+            raise ValueError("输入内容过长")
+        element = str(d.get("element") or "").strip()
+        if element:
+            if not window:
+                raise ValueError("指定输入框时需要目标窗口")
+            target = WC._type_into_control(actual, element, text,
+                                           bool(d.get("replace")),
+                                           already_focused=already_focused)
+            label = f"已在控件「{target}」输入 {len(text)} 个字符"
+        else:
+            if d.get("replace"):
+                WC._send_keys("^a", "")
+                time.sleep(0.1)
+                WC._send_keys("{BS}", "")
+            WC._type_text(text, "")
+            label = f"已输入 {len(text)} 个字符"
+        cua_activity("输入", f"{len(text)} 个字符")
+        return label + (f"（{actual}）" if actual else "") \
+            + _post_action_snapshot(window)
+    if kind == "key":
+        key = str(d.get("key") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_+\-]{1,40}", key):
+            raise ValueError("按键格式不合法（如 Return、Escape、ctrl+a、Tab）")
+        try:
+            repeat = max(1, min(int(d.get("repeat") or 1), 10))
+        except (TypeError, ValueError):
+            repeat = 1
+        WC.send_key(key, "" if already_focused else actual, repeat)
+        cua_activity("按键", key)
+        label = f"已按键 {key}"
+        if repeat > 1:
+            label += f"（{repeat} 次）"
+        return label + _post_action_snapshot(window)
+    raise ValueError(f"未知操作类型：{kind}")
+
+
 def execute_cua_draft(draft: dict) -> str:
     """执行已确认的本地电脑操作（点击/输入/按键）。"""
     if not CUA_STATE.get("connected"):
@@ -5322,6 +5566,8 @@ def execute_cua_draft(draft: dict) -> str:
     kind = str(d.get("kind") or "").strip()
     window = str(d.get("window") or "").strip()
     maximize = bool(d.get("maximize"))
+    if os.name == "nt":
+        return _execute_cua_draft_win(d)
     xdotool = shutil.which("xdotool")
     if not xdotool:
         raise RuntimeError("未找到 xdotool")
@@ -6168,8 +6414,9 @@ def _ocr_find_element_center(window: str, element: str):
 def t_blackboard(text: str = "", shapes: any = None,
                 duration: int = 30, background: str = "screen") -> str:
     """全屏显示文字与简单图形：background=screen 时以当前屏幕截图为背景直接叠加标注。"""
-    if not shutil.which("python3"):
-        return "FAIL 未找到 python3"
+    bb_py = sys.executable if os.name == "nt" else shutil.which("python3")
+    if not bb_py:
+        return "FAIL 未找到可用的 Python"
     try:
         dur = max(1, int(duration or 30))
     except Exception:
@@ -6288,7 +6535,7 @@ sys.exit(app.exec())
     except Exception as exc:
         return f"FAIL 无法写入黑板脚本：{str(exc)[:80]}"
     try:
-        subprocess.Popen(["python3", script_path],
+        subprocess.Popen([bb_py, script_path],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as exc:
         return f"FAIL 无法启动黑板：{str(exc)[:80]}"
@@ -6300,6 +6547,32 @@ sys.exit(app.exec())
 def t_computer_ui(window: str) -> str:
     if not CUA_STATE["connected"]:
         return "电脑操作已撤销，需要重新启用"
+    if os.name == "nt":
+        if WC is None:
+            return "Windows 电脑操作模块未加载（win_cua）"
+        hwnd, actual = WC._find_window(str(window or ""))
+        if not hwnd:
+            try:
+                wins = WC.list_windows()
+            except Exception:
+                wins = []
+            names = "、".join(str(w.get("title", "")) for w in wins[:8])
+            return f"没找到窗口：{window}。当前可见窗口：{names or '无'}"
+        try:
+            items = WC._elements(actual, "", limit=80)
+        except Exception as exc:  # noqa: BLE001
+            return f"枚举控件失败：{str(exc)[:160]}"
+        lines = []
+        if not items:
+            lines.append(f"窗口「{actual}」里没有可列出的控件")
+        else:
+            for i in items[:40]:
+                if i.get("kind") == "menu":
+                    lines.append(f"菜单：{i.get('path')}")
+                else:
+                    lines.append(f"{i.get('type', '控件')}：{i.get('name')}")
+        cua_activity("列出窗口控件", actual)
+        return f"窗口「{actual}」的可点控件：\n" + "\n".join(lines)
     hwnd, actual = _find_window(str(window or ""))
     if not hwnd:
         return f"没找到窗口：{window}"
@@ -6332,7 +6605,7 @@ def t_computer_ui(window: str) -> str:
 
 
 def t_computer_control(action: str) -> str:
-    act = str(action).lower().strip()
+    act = str(action or "").lower().strip()
     if act in ("disable", "revoke", "off"):
         CUA_STATE["connected"] = False
         CUA_STATE["status"] = "revoked"
@@ -11330,15 +11603,12 @@ try:
                 except Exception:
                     pass
 except Exception:
-    pass
-# 兜底桩：旧 .pyc 不存在/加载失败时也保证符号存在，
-# 否则本文件在其它机器上 import 直接 NameError（TOOL_RUNNERS 引用 t_debate）
-if "t_debate" not in globals():
-    def t_debate(question):
-        return "辩论功能暂不可用"
-if "run_debate" not in globals():
-    def run_debate(brain, question):
-        return "辩论功能暂不可用"
+    if "t_debate" not in globals():
+        def t_debate(question):
+            return "辩论功能暂不可用"
+    if "run_debate" not in globals():
+        def run_debate(brain, question):
+            return "辩论功能暂不可用"
 
 
 TOOL_ARG_ALIASES = {
@@ -11366,7 +11636,8 @@ TOOL_ARG_ALIASES = {
     "read_file": {"path": ["file", "file_path", "filename", "filepath", "p"],
                   "offset": ["start", "skip"],
                   "max_chars": ["limit", "max", "max_length", "chars"]},
-    "run_command": {"command": ["cmd", "script", "bash", "line", "code"]},
+    "run_command": {"command": ["cmd", "script", "bash", "line", "code",
+                                "powershell", "shell"]},
     "recall_memory": {"query": ["q", "text", "keyword", "search"]},
     "inbox_add": {"sender": ["from", "source", "author"],
                   "subject": ["title"],
@@ -11718,8 +11989,8 @@ class Speaker:
                 try:
                     self._edge(text)
                 except Exception as exc:  # edge-tts 缺失/断网时不让助手“哑巴”
-                    print(f"[TTS Edge 失败，回退本地 espeak] {str(exc)[-200:]}")
-                    Speaker("local", self.rate, self.volume)._local(text)
+                    print(f"[TTS Edge 失败，回退 huihui] {str(exc)[-200:]}")
+                    Speaker("huihui", self.rate, self.volume)._sapi(text)
             elif self.engine == "bailian":
                 try:
                     self._bailian(text)
@@ -11728,8 +11999,7 @@ class Speaker:
                     try:
                         Speaker("xiaoxiao", self.rate, self.volume)._edge(text)
                     except Exception:
-                        # SAPI 走 PowerShell，本机 Linux 没有：本地兜底用 espeak
-                        Speaker("local", self.rate, self.volume)._local(text)
+                        Speaker("huihui", self.rate, self.volume)._sapi(text)
             elif self.engine == "fish":
                 self._fish(text)
             elif self.engine == "local":
@@ -11830,14 +12100,39 @@ class Speaker:
         vid = str(self.voice_id or "")
         return vid if vid.lower().endswith("neural") else EDGE_VOICES["xiaoxiao"]
 
-    @staticmethod
-    def _edge_python() -> str:
-        """找能跑 edge_tts 的解释器；Linux 下用当前 Python（venv 已装）。"""
+    _EDGE_PY_CACHE = {"py": ""}
+
+    @classmethod
+    def _edge_python(cls) -> str:
+        """找能跑 edge_tts 的解释器：环境变量 → 当前 Python → 已知系统
+        Python（venv 未装 edge-tts 时兜底），一次性探测并缓存。"""
         env = os.environ.get("EDGE_TTS_PYTHON", "").strip()
         if env:
             return env
-        if os.path.exists(SYS_PY):
-            return SYS_PY
+        if cls._EDGE_PY_CACHE["py"]:
+            return cls._EDGE_PY_CACHE["py"]
+        cands = []
+        if _edge_tts_available():
+            cands.append(sys.executable)
+        if os.name == "nt":
+            for p in (r"C:\Program Files\Python312\python.exe",
+                      r"C:\Program Files\Python313\python.exe",
+                      r"C:\Program Files\Python311\python.exe"):
+                if os.path.exists(p):
+                    cands.append(p)
+        if SYS_PY and os.path.exists(SYS_PY) and SYS_PY not in cands:
+            cands.append(SYS_PY)
+        if sys.executable not in cands:
+            cands.append(sys.executable)
+        for p in cands:
+            try:
+                r = subprocess.run([p, "-c", "import edge_tts"],
+                                   capture_output=True, timeout=20)
+                if r.returncode == 0:
+                    cls._EDGE_PY_CACHE["py"] = p
+                    return p
+            except Exception:  # noqa: BLE001
+                continue
         return sys.executable or "python3"
 
     def _edge_bytes(self, text: str) -> tuple[bytes, str]:
@@ -12274,7 +12569,8 @@ def list_voices() -> None:
     print("离线 SAPI（无需网络，--voice 用别名或全名）：")
     for alias, full in SAPI_VOICES.items():
         print(f"  {alias:<10} {full}")
-    print("\nEdge 在线神经语音（需网络，--voice 用别名或完整 Voice Name）：")
+    print("\nEdge 在线神经语音（需网络+edge-tts 模块，--voice 用别名或完整 Voice Name）"
+          + ("" if _edge_tts_available() else "  [当前解释器未装 edge-tts，选 Edge 会回退 huihui]"))
     for alias, full in EDGE_VOICES.items():
         print(f"  {alias:<10} {full}")
     print(f"\n百炼在线音色（--voice 直接用 ID；模型 {BAILIAN_MODEL}，需已登录 bl）：")
@@ -12353,7 +12649,11 @@ def _wmi_spawn(argv: list[str], cwd: str) -> int:
     out = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", encoded],
                          capture_output=True, text=True, encoding="utf-8",
                          errors="replace", timeout=60)
-    pid = int((out.stdout or "").strip().splitlines()[-1])
+    lines = (out.stdout or "").strip().splitlines()
+    if not lines:
+        raise RuntimeError(f"WMI create no output: rc={out.returncode} "
+                           f"{(out.stderr or '')[-300:]}")
+    pid = int(lines[-1])
     if not pid:
         raise RuntimeError(f"WMI create failed: {out.stderr[-300:]}")
     return pid

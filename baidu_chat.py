@@ -145,6 +145,16 @@ def _find_firefox_binary() -> str:
     cand = str(os.environ.get("HER_BAIDU_FIREFOX") or "").strip()
     if cand:
         return cand
+    if os.name == "nt":
+        for p in (r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                  r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"):
+            if os.path.isfile(p):
+                return p
+        path = shutil.which("firefox")
+        if path:
+            return path
+        raise BaiduChatError(
+            "未找到 Firefox，请安装到默认路径或设置 HER_BAIDU_FIREFOX")
     for name in ("firefox-esr", "firefox"):
         path = shutil.which(name)
         if path:
@@ -159,6 +169,16 @@ def _find_geckodriver() -> str:
     path = shutil.which("geckodriver")
     if path:
         return path
+    if os.name == "nt":
+        # 与 Firefox 同放的常规位置 + 用户工具目录
+        for p in (r"C:\Program Files\Mozilla Firefox\geckodriver.exe",
+                  os.path.expanduser(r"~\.local\bin\geckodriver.exe"),
+                  os.path.expanduser(r"~\geckodriver.exe")):
+            if os.path.isfile(p):
+                return p
+        raise BaiduChatError(
+            "未找到 geckodriver，请下载 Windows 版放到 PATH、"
+            r"~\.local\bin\ 或 Firefox 目录，或设置 HER_GECKODRIVER")
     local = os.path.expanduser("~/.local/bin/geckodriver")
     if os.path.isfile(local):
         return local

@@ -39,6 +39,9 @@ def test_read_page_builds_fetch_command(monkeypatch):
     monkeypatch.setattr(lw.subprocess, "run", fake_run)
     monkeypatch.setattr(lw, "lightpanda_bin", lambda: "/bin/lightpanda")
     monkeypatch.setattr(lw, "cookie_jar_path", lambda: "/nonexistent/lp-cookies.json")
+    # 模拟 Linux 直连调用（Windows 上真实调用经 wsl 包装，此处测的是参数逻辑）
+    monkeypatch.setattr(lw, "_lp_argv", lambda b, args: [b] + list(args))
+    monkeypatch.setattr(lw, "_lp_path_arg", lambda p: p)
     out = lw.read_page("example.com", mode="markdown", max_chars=200)
     assert calls["cmd"] == [
         "/bin/lightpanda", "fetch", "--log-level", "warn",
@@ -282,7 +285,8 @@ def test_import_firefox_cookies_merges_jar_and_injects_session(tmp_path, monkeyp
     assert len(set_calls) == 1 and len(set_calls[0]["cookies"]) == 2
     saved = json.loads(jar.read_text(encoding="utf-8"))
     assert {c["name"] for c in saved} == {"keep", "sid", "pref"}
-    assert stat.S_IMODE(jar.stat().st_mode) == 0o600
+    if os.name != "nt":  # Windows 的 os.chmod 不提供 POSIX 位，无法收紧到 0600
+        assert stat.S_IMODE(jar.stat().st_mode) == 0o600
     assert "secret-a" not in json.dumps(out)
 
     with pytest.raises(lw.LightpandaError, match="请先在 Firefox 登录"):
@@ -317,6 +321,8 @@ def test_cookies_cli_and_read_page_uses_jar(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(lw.subprocess, "run", fake_run)
     monkeypatch.setattr(lw, "lightpanda_bin", lambda: "lp")
+    monkeypatch.setattr(lw, "_lp_argv", lambda b, args: [b] + list(args))
+    monkeypatch.setattr(lw, "_lp_path_arg", lambda p: p)
     assert lw.read_page("https://example.com/") == "ok"
     assert cmds[-1][:4] == ["lp", "fetch", "--log-level", "warn"]
     idx = cmds[-1].index("--cookie")
@@ -334,6 +340,8 @@ def test_session_command_loads_cookie_jar(tmp_path, monkeypatch):
         raise OSError("no binary")
 
     monkeypatch.setattr(lw.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(lw, "_lp_argv", lambda b, args: [b] + list(args))
+    monkeypatch.setattr(lw, "_lp_path_arg", lambda p: p)
     with pytest.raises(lw.LightpandaError):
         lw.LightpandaSession(binary="lp", cookie_jar=str(jar))
     assert cmds[-1] == ["lp", "mcp", "--log-level", "warn", "--cookie", str(jar)]

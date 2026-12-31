@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import configparser
 import glob
 import json
 import os
+import queue
 import re
 import select
 import shutil
@@ -48,6 +50,37 @@ _DUMP_MODES = {
 }
 
 
+def _lp_wsl_distro() -> str:
+    """Windows 下承载 lightpanda 的 WSL 发行版（可用环境变量覆盖）。"""
+    return os.environ.get("LIGHTPANDA_WSL_DISTRO", "").strip() or "Ubuntu-24.04"
+
+
+_WSL_BIN_CACHE = {"path": ""}
+
+
+def _wsl_lightpanda_bin() -> str:
+    """在 WSL 里找 lightpanda 的 Linux 路径并缓存；找不到返回空串。"""
+    if _WSL_BIN_CACHE["path"]:
+        return _WSL_BIN_CACHE["path"]
+    # base64 传输脚本，绕开 PowerShell → wsl.exe 的引号重排
+    script = ('b="$(command -v lightpanda)"; '
+              '[ -z "$b" ] && b="$HOME/.local/bin/lightpanda"; '
+              'if [ -x "$b" ]; then printf "%s" "$b"; else exit 1; fi')
+    encoded = base64.b64encode(script.encode()).decode()
+    try:
+        r = subprocess.run(
+            ["wsl", "-d", _lp_wsl_distro(), "--", "bash", "-c",
+             f"echo {encoded} | base64 -d | bash"],
+            capture_output=True, timeout=25)
+        out = (r.stdout or b"").decode("utf-8", "replace").strip()
+        if r.returncode == 0 and out.startswith("/"):
+            _WSL_BIN_CACHE["path"] = out
+            return out
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def lightpanda_bin() -> str:
     env = os.environ.get("LIGHTPANDA_BIN", "").strip()
     if env:
@@ -58,7 +91,34 @@ def lightpanda_bin() -> str:
     cand = os.path.expanduser("~/.local/bin/lightpanda")
     if os.path.isfile(cand) and os.access(cand, os.X_OK):
         return cand
+    if os.name == "nt":
+        # Lightpanda 无原生 Windows 版：装在 WSL 里，返回其 Linux 路径
+        wsl_bin = _wsl_lightpanda_bin()
+        if wsl_bin:
+            return wsl_bin
+        raise LightpandaError(
+            "未找到 lightpanda：请在 WSL（Ubuntu-24.04）里安装到 "
+            "~/.local/bin/lightpanda，或设置 LIGHTPANDA_BIN")
     raise LightpandaError("未找到 lightpanda，请安装到 ~/.local/bin/lightpanda")
+
+
+def _lp_argv(bin_path: str, args: list) -> list:
+    """构建 lightpanda 命令行；Windows 上经 wsl.exe 调 WSL 内的 Linux 二进制。"""
+    if os.name == "nt":
+        return ["wsl", "-d", _lp_wsl_distro(), "--", bin_path] + list(args)
+    return [bin_path] + list(args)
+
+
+def _lp_path_arg(path: str) -> str:
+    """传给 WSL 侧进程的路径：Windows 绝对路径转 /mnt/<盘>/ 形式。"""
+    if os.name != "nt":
+        return path
+    p = str(path)
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", p)
+    if m:
+        rest = m.group(2).replace("\\", "/")
+        return f"/mnt/{m.group(1).lower()}/{rest}"
+    return p
 
 
 def normalize_url(url) -> str:
@@ -96,11 +156,11 @@ def read_page(url, mode: str = "markdown", max_chars=DEFAULT_MAX_CHARS,
     dump = _DUMP_MODES.get(str(mode or "markdown").strip().lower())
     if not dump:
         raise LightpandaError("mode 只能是 markdown/html/text")
-    cmd = [lightpanda_bin(), "fetch", "--log-level", "warn",
-           "--dump", dump]
+    cmd = _lp_argv(lightpanda_bin(), ["fetch", "--log-level", "warn",
+                                      "--dump", dump])
     jar = cookie_jar_path()
     if os.path.isfile(jar) and os.path.getsize(jar) > 0:
-        cmd += ["--cookie", jar]
+        cmd += ["--cookie", _lp_path_arg(jar)]
     cmd.append(target)
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
@@ -127,9 +187,9 @@ class LightpandaSession:
         self._lock = threading.RLock()
         self._next_id = 0
         self._buf = b""
-        cmd = [self.binary, "mcp", "--log-level", "warn"]
+        cmd = _lp_argv(self.binary, ["mcp", "--log-level", "warn"])
         if self.cookie_jar and os.path.isfile(self.cookie_jar):
-            cmd += ["--cookie", self.cookie_jar]
+            cmd += ["--cookie", _lp_path_arg(self.cookie_jar)]
         try:
             self._proc = subprocess.Popen(
                 cmd,
@@ -137,6 +197,12 @@ class LightpandaSession:
                 stderr=subprocess.DEVNULL, bufsize=0)
         except OSError as exc:
             raise LightpandaError(f"启动 lightpanda mcp 失败：{exc}") from exc
+        # Windows 管道不支持 select 轮询：起一个后台读线程喂 queue
+        self._q = queue.Queue() if os.name == "nt" else None
+        if self._q is not None:
+            self._reader = threading.Thread(
+                target=self._reader_loop, daemon=True)
+            self._reader.start()
         try:
             self._request("initialize", {
                 "protocolVersion": "2025-06-18",
@@ -181,6 +247,19 @@ class LightpandaSession:
             obj["params"] = params
         self._send(obj)
 
+    def _reader_loop(self) -> None:
+        """Windows 专用：阻塞读子进程 stdout，塞进 queue；EOF 塞 b""。"""
+        try:
+            while self._proc and self._proc.poll() is None:
+                chunk = os.read(self._proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                self._q.put(chunk)
+        except OSError:
+            pass
+        finally:
+            self._q.put(b"")
+
     def _recv(self, want_id: int, timeout: float) -> dict:
         deadline = time.monotonic() + timeout
         fd = self._proc.stdout.fileno()
@@ -199,6 +278,15 @@ class LightpandaSession:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise LightpandaError(f"lightpanda mcp 超时（{int(timeout)} 秒）")
+            if self._q is not None:
+                try:
+                    chunk = self._q.get(timeout=min(left, 0.5))
+                except queue.Empty:
+                    continue
+                if not chunk:
+                    raise LightpandaError("lightpanda mcp 无响应")
+                self._buf += chunk
+                continue
             ready, _, _ = select.select([fd], [], [], min(left, 0.5))
             if not ready:
                 continue
@@ -264,7 +352,11 @@ def cookie_jar_path() -> str:
     env = os.environ.get("LIGHTPANDA_COOKIE_JAR", "").strip()
     if env:
         return os.path.expanduser(env)
-    base = os.environ.get("XDG_STATE_HOME", "").strip() or os.path.expanduser("~/.local/state")
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA", "") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_STATE_HOME", "").strip() \
+            or os.path.expanduser("~/.local/state")
     return os.path.join(base, "her", "lightpanda_cookies.json")
 
 
@@ -294,6 +386,7 @@ _FIREFOX_ROOTS = (
     "~/snap/firefox/common/.mozilla/firefox",
     "~/.var/app/org.mozilla.firefox/.mozilla/firefox",
     "~/.var/app/org.mozilla.firefox/config/mozilla/firefox",
+    "~/AppData/Roaming/Mozilla/Firefox",  # Windows
 )
 
 

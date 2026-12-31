@@ -5,6 +5,8 @@ import os
 import sys
 import tempfile
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/..")
 
 import voice_orchestrator as vo
@@ -80,6 +82,8 @@ def test_her_maximize_window_calls_ssh(monkeypatch):
     assert calls and "App" in calls[0]
 
 
+@pytest.mark.skipif(os.name == "nt",
+                    reason="Linux xdotool 路径，Windows 走 win_cua 真实点击")
 def test_execute_cua_draft_click_smoke(monkeypatch):
     import subprocess as _sp
     monkeypatch.setattr("shutil.which", lambda x: "/usr/bin/xdotool" if x == "xdotool" else None)
@@ -89,6 +93,8 @@ def test_execute_cua_draft_click_smoke(monkeypatch):
     assert "已点击" in out
 
 
+@pytest.mark.skipif(os.name == "nt",
+                    reason="Linux xdotool/AT-SPI 路径，Windows 走 win_cua")
 def test_execute_cua_draft_element_click_smoke(monkeypatch):
     import subprocess as _sp
 
@@ -110,6 +116,7 @@ def test_execute_cua_draft_element_click_smoke(monkeypatch):
     assert "已点击" in out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows 不检查 xdotool")
 def test_execute_cua_draft_requires_xdotool(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda x: None)
     try:
@@ -179,12 +186,14 @@ def test_migrate_ui_user_to_ui(tmp_path, monkeypatch):
     assert (ui / "note.txt").read_text() == "hello"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="AT-SPI 是 Linux 辅助技术栈")
 def test_execute_cua_draft_atspi_native_click(monkeypatch):
     monkeypatch.setattr(vo, "_atspi_click_native", lambda window, element: True)
     out = vo.execute_cua_draft({"kind": "click", "element": "Save", "window": "Editor"})
     assert "已点击控件" in out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="AT-SPI 是 Linux 辅助技术栈")
 def test_execute_cua_draft_atspi_click_fallback(monkeypatch):
     import subprocess as _sp
 
@@ -203,6 +212,7 @@ def test_execute_cua_draft_atspi_click_fallback(monkeypatch):
     assert "已点击" in out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="AT-SPI 是 Linux 辅助技术栈")
 def test_execute_cua_draft_atspi_native_type(monkeypatch):
     monkeypatch.setattr(vo, "_atspi_type_native",
                         lambda window, element, text, replace=False: True)
@@ -211,6 +221,7 @@ def test_execute_cua_draft_atspi_native_type(monkeypatch):
     assert "已输入" in out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="AT-SPI 是 Linux 辅助技术栈")
 def test_execute_cua_draft_atspi_type_fallback(monkeypatch):
     import subprocess as _sp
 
@@ -313,3 +324,90 @@ def test_t_blackboard_screen_overlay_payload(monkeypatch, tmp_path):
     assert payload["bg"] == "screen"
     assert payload["fg"] == "#ff3b30"
     assert payload["shapes"] == ["rect:1,2,3,4,#ffcc00", "arrow:5,6,7,8"]
+
+
+# ---------------------------------------------------------- Windows CUA（win_cua）
+@pytest.mark.skipif(os.name != "nt", reason="Windows win_cua 执行路径")
+class TestExecuteCuaDraftWin:
+    def _fake_wc(self, monkeypatch, calls):
+        import types
+
+        wc = types.SimpleNamespace(
+            _find_window=lambda w: ((123, "记事本") if w == "记事本"
+                                    else (0, "")),
+            list_windows=lambda limit=60: [
+                {"title": "记事本", "id": "123", "x": 0, "y": 0,
+                 "width": 800, "height": 600}],
+            maximize_window=lambda w: calls.setdefault("maximize", []).append(w),
+            _focus_window=lambda w: calls.setdefault("focus", []).append(w),
+            window_rect=lambda w: (10, 20, 800, 600),
+            _screen_click=lambda x, y: calls.setdefault("click", []).append((x, y)),
+            _click_control=lambda w, e, clicks=1, already_focused=False:
+                calls.setdefault("clickctl", []).append((w, e)) or f"{e}",
+            _type_into_control=lambda w, e, t, replace=False,
+                already_focused=False:
+                calls.setdefault("typectl", []).append((w, e, t, replace)) or f"{e}",
+            _type_text=lambda t, w="": calls.setdefault("type", []).append((t, w)),
+            _send_keys=lambda k, w="": calls.setdefault("keys", []).append((k, w)),
+            send_key=lambda k, w="", repeat=1:
+                calls.setdefault("sendkey", []).append((k, w, repeat)),
+        )
+        monkeypatch.setattr(vo, "WC", wc)
+        monkeypatch.setattr(vo, "CUA_STATE", {"connected": True, "auto": True,
+                                              "mode": "her"})
+        monkeypatch.setattr(vo, "cua_activity", lambda *a, **k: None)
+        monkeypatch.setattr(vo, "_post_action_snapshot", lambda w="": " [截图]")
+        return wc
+
+    def test_click_cell_converts_to_screen(self, monkeypatch):
+        calls = {}
+        self._fake_wc(monkeypatch, calls)
+        out = vo.execute_cua_draft(
+            {"kind": "click", "x": 10, "y": 20, "relative": True,
+             "origin_x": 100, "origin_y": 50, "cell": "B3"})
+        assert "已点击格子 B3" in out and "110, 70" in out
+        assert calls["click"] == [(110, 70)]
+
+    def test_click_window_uses_window_origin(self, monkeypatch):
+        calls = {}
+        self._fake_wc(monkeypatch, calls)
+        out = vo.execute_cua_draft(
+            {"kind": "click", "x": 5, "y": 6, "relative": True,
+             "window": "记事本"})
+        assert calls["focus"] == ["记事本"]
+        assert calls["click"] == [(15, 26)]
+        assert "实际屏幕坐标" in out
+
+    def test_type_plain_and_replace(self, monkeypatch):
+        calls = {}
+        self._fake_wc(monkeypatch, calls)
+        out = vo.execute_cua_draft({"kind": "type", "text": "你好"})
+        assert "已输入 2 个字符" in out
+        assert calls["type"] == [("你好", "")]
+        vo.execute_cua_draft({"kind": "type", "text": "替换", "replace": True})
+        assert ("^a", "") in calls["keys"]
+
+    def test_type_into_control(self, monkeypatch):
+        calls = {}
+        self._fake_wc(monkeypatch, calls)
+        out = vo.execute_cua_draft(
+            {"kind": "type", "text": "hello", "element": "搜索框",
+             "window": "记事本", "replace": True})
+        assert "已在控件「搜索框」输入 5 个字符" in out
+        assert calls["typectl"] == [("记事本", "搜索框", "hello", True)]
+
+    def test_key_sends_and_repeat(self, monkeypatch):
+        calls = {}
+        self._fake_wc(monkeypatch, calls)
+        out = vo.execute_cua_draft({"kind": "key", "key": "ctrl+a"})
+        assert "已按键 ctrl+a" in out
+        assert calls["sendkey"] == [("ctrl+a", "", 1)]
+        vo.execute_cua_draft({"kind": "key", "key": "Return", "repeat": 3})
+        assert calls["sendkey"][-1] == ("Return", "", 3)
+
+    def test_missing_window_lists_alternatives(self, monkeypatch):
+        calls = {}
+        self._fake_wc(monkeypatch, calls)
+        with pytest.raises(RuntimeError, match="没找到窗口.*记事本不存在"):
+            vo.execute_cua_draft(
+                {"kind": "type", "text": "x", "window": "记事本不存在"})

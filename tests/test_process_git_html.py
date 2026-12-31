@@ -481,7 +481,9 @@ def test_network_check_refused():
 
 
 def test_http_request_local(tmp_path):
-    out = vo.t_start_process("python3 -m http.server 8199 --bind 127.0.0.1", cwd=str(tmp_path))
+    import sys
+    py = sys.executable if os.name == "nt" else "python3"
+    out = vo.t_start_process(f'"{py}" -m http.server 8199 --bind 127.0.0.1', cwd=str(tmp_path))
     pid = out.split()[1]
     import time
     (tmp_path / "a.txt").write_text("hello")
@@ -509,7 +511,9 @@ def test_tar_extract_normal(tmp_path):
 
 
 def test_http_request_error(tmp_path):
-    out = vo.t_start_process("python3 -m http.server 8201 --bind 127.0.0.1", cwd=str(tmp_path))
+    import sys
+    py = sys.executable if os.name == "nt" else "python3"
+    out = vo.t_start_process(f'"{py}" -m http.server 8201 --bind 127.0.0.1', cwd=str(tmp_path))
     pid = out.split()[1]
     import time
     resp = ""
@@ -678,7 +682,7 @@ def test_http_download_integration(tmp_path):
     src = tmp_path / "src.txt"
     src.write_text("hello")
     dest = tmp_path / "dst.txt"
-    out = vo.t_http_download(f"file://{src}", str(dest))
+    out = vo.t_http_download(src.as_uri(), str(dest))
     assert "已下载" in out
     assert dest.read_text() == "hello"
 
