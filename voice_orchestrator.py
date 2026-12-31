@@ -1944,11 +1944,13 @@ def t_run_tests(cwd: str = "", command: str = "", timeout: int = 180) -> str:
         if os.path.isfile(os.path.join(workdir, "package.json")):
             cmd = "npm test"
         elif os.path.exists(os.path.join(workdir, "tests")) or os.path.exists(os.path.join(workdir, "pytest.ini")) or os.path.exists(os.path.join(workdir, "pyproject.toml")):
+            # 跟随编排器解释器（venv），不要硬编码 python3——系统解释器未必装了 pytest
             cmd = (f'& "{sys.executable}" -m pytest -q' if os.name == "nt"
-                   else "python3 -m pytest -q")
+                   else f"{shlex.quote(SYS_PY)} -m pytest -q")
         else:
             cmd = (f'& "{sys.executable}" -m unittest discover'
-                   if os.name == "nt" else "python3 -m unittest discover")
+                   if os.name == "nt"
+                   else f"{shlex.quote(SYS_PY)} -m unittest discover")
     argv = (["powershell", "-NoProfile", "-Command",
              ("& " + cmd if cmd.lstrip().startswith('"') else cmd)]
             if os.name == "nt" else ["bash", "-c", cmd])
